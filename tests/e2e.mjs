@@ -64,6 +64,53 @@ try {
   await sleep(3500);
   const text = await framesText();
   check("epub text renders (Arabic)", text.includes("الفصل") && text.length > 500, `len=${text.length}`);
+
+  console.log("epub gestures");
+  const epubPct = () => page.$eval("#percent", (e) => parseInt(e.textContent, 10));
+  const pct0 = await epubPct();
+  // tap the left third of the screen inside the epub iframe
+  await page.touchscreen.tap(40, 400);
+  await sleep(1200);
+  const pct1 = await epubPct();
+  check("epub tap on the left turns the page", pct1 > pct0, `${pct0} -> ${pct1}`);
+
+  // two-finger pinch over the same iframe scales the epub container
+  const pinch = async (cx, cy, from, to) => {
+    const pts = (d) => [{ x: cx - d / 2, y: cy }, { x: cx + d / 2, y: cy }];
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: pts(from) });
+    for (let k = 1; k <= 6; k++) {
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: pts(from + (to - from) * k / 6) });
+    }
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await sleep(500);
+  };
+  await pinch(195, 400, 90, 240);
+  const scaled = await page.$eval("#viewer .epub-container", (e) => e.style.transform);
+  check("epub pinch zooms the page", /scale\(([\d.]+)\)/.test(scaled) && Number(/scale\(([\d.]+)\)/.exec(scaled)[1]) > 1.1, scaled || "no transform");
+
+  console.log("epub markers");
+  await page.evaluate(() => document.querySelector("#markerBtn").click());
+  await sleep(300);
+  const selected = await page.evaluate(() => {
+    const d = document.querySelector("#viewer iframe").contentDocument;
+    const w = d.createTreeWalker(d.body, NodeFilter.SHOW_TEXT);
+    let t = w.nextNode();
+    while (t && t.nodeValue.trim().length < 60) t = w.nextNode();
+    if (!t) return false;
+    const r = d.createRange();
+    r.setStart(t, 5); r.setEnd(t, Math.min(60, t.nodeValue.length));
+    const sel = d.getSelection(); sel.removeAllRanges(); sel.addRange(r);
+    d.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    return true;
+  });
+  await sleep(900);
+  const rects = await page.$$eval("#viewer svg rect", (e) => e.length);
+  check("epub marks selected text", selected && rects > 0, `rects=${rects}`);
+  await page.evaluate(() => document.querySelector("#hlUndo").click());
+  await sleep(600);
+  check("epub undo removes the mark", (await page.$$eval("#viewer svg rect", (e) => e.length)) === 0);
+  await page.evaluate(() => document.querySelector("#hlDone").click());
+
   await page.evaluate(() => document.querySelector("#backBtn").click());
   await sleep(600);
 

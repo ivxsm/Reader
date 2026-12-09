@@ -1,6 +1,6 @@
 /* Reader settings + library, persisted in Convex via /api. */
 const $ = (s) => document.querySelector(s);
-const APP_VERSION = "v27";
+const APP_VERSION = "v28";
 
 const FONTS = {
   amiri: "'Amiri', serif",
@@ -17,6 +17,7 @@ const THEMES = {
 
 let settings = { fontSize: 20, lineHeight: 1.8, fontFamily: "amiri", theme: "sepia" };
 let book = null, rendition = null, currentBookId = null;
+let epubState = null;
 let saveTimer = null;
 
 
@@ -105,6 +106,19 @@ const HL_COLORS = {
   blue: "rgba(143,200,255,.5)",
 };
 
+/* SVG fills for EPUB annotations (epub.js draws them inside the section). */
+const EPUB_HL_FILL = { yellow: "#ffe06a", green: "#9ade8a", pink: "#ff9fb6", blue: "#8fc8ff" };
+
+function addEpubAnnotation(row) {
+  if (!rendition || !epubState || !row || !row.cfi) return;
+  try {
+    rendition.annotations.highlight(
+      row.cfi, { id: row.id }, null, "epub-hl",
+      { fill: EPUB_HL_FILL[row.color] || EPUB_HL_FILL.yellow, "fill-opacity": "0.4", "mix-blend-mode": "multiply" }
+    );
+  } catch (e) { /* a stale CFI must never break the page */ }
+}
+
 async function loadHighlights(bookId) {
   const db = await openDb();
   return new Promise((resolve, reject) => {
@@ -138,7 +152,26 @@ function renderHighlights(st, page) {
 }
 
 /* Undo the last highlight action (added or deleted) for this book session. */
+function undoEpubHighlight() {
+  const st = epubState;
+  if (!st || !st.undo.length) return false;
+  const last = st.undo.pop();
+  if (last.type === "add") {
+    st.anns.delete(last.id);
+    try { rendition.annotations.remove(last.cfi, "highlight"); } catch (e) {}
+    idbDel("highlights", last.id).catch(() => {});
+  } else {
+    st.anns.set(last.row.id, last.row);
+    try { addEpubAnnotation(last.row); } catch (e) {}
+    idbPut("highlights", last.row).catch(() => {});
+  }
+  $("#hlUndo").disabled = !st.undo.length;
+  if (navigator.vibrate) { try { navigator.vibrate(12); } catch (e) {} }
+  return true;
+}
+
 function undoHighlight() {
+  if (!pdfState && epubState) return undoEpubHighlight();
   const st = pdfState; if (!st || !st.undo || !st.undo.length) return false;
   const last = st.undo.pop();
   if (last.type === "add") {
@@ -155,6 +188,16 @@ function undoHighlight() {
 }
 
 function toggleMarker(on) {
+  if (!pdfState && epubState) {
+    const st = epubState;
+    st.marker = on == null ? !st.marker : on;
+    $("#markerBtn").classList.toggle("active", st.marker);
+    $("#hlBar").hidden = !st.marker;
+    $("#hlUndo").disabled = !st.undo.length;
+    if (st.marker) st.color = st.color || "yellow";
+    refreshHlDots();
+    return;
+  }
   const st = pdfState; if (!st || !st.capture) return;
   st.marker = on == null ? !st.marker : on;
   $("#markerBtn").classList.toggle("active", st.marker);
@@ -172,7 +215,7 @@ function toggleMarker(on) {
 }
 
 function refreshHlDots() {
-  const st = pdfState;
+  const st = pdfState || epubState;
   for (const d of $("#hlBar").querySelectorAll(".hl-dot")) {
     d.classList.toggle("active", !!(st && d.dataset.color === st.color));
   }
@@ -182,7 +225,7 @@ $("#markerBtn").addEventListener("click", () => toggleMarker());
 $("#hlBar").addEventListener("click", (e) => {
   const dot = e.target.closest(".hl-dot");
   if (dot) {
-    const st = pdfState; if (!st) return;
+    const st = pdfState || epubState; if (!st) return;
     st.color = dot.dataset.color;
     localStorage.setItem("hlColor", st.color);
     refreshHlDots();
@@ -192,7 +235,7 @@ $("#hlBar").addEventListener("click", (e) => {
   if (e.target.closest("#hlDone")) toggleMarker(false);
 });
 document.addEventListener("keydown", (e) => {
-  if ((e.ctrlKey || e.metaKey) && (e.key === "z" || e.key === "Z") && pdfState) {
+  if ((e.ctrlKey || e.metaKey) && (e.key === "z" || e.key === "Z") && (pdfState || epubState)) {
     e.preventDefault();
     undoHighlight();
   }
@@ -464,7 +507,24 @@ async function openBook(id) {
     return;
   }
   const meta = (book.package && book.package.metadata) || {};
-  const rtl = meta.direction === "rtl" || String(meta.language || "").toLowerCase().startsWith("ar");
+  const dirHint = String(meta.direction || (book.spine && book.spine.direction) || "").toLowerCase();
+  let rtl = dirHint === "rtl" || String(meta.language || "").toLowerCase().startsWith("ar");
+  // Converted books often carry no language and no page-progression-direction.
+  // Guessing LTR on an Arabic book flipped every tap and swipe, so sniff the
+  // first sections for Arabic letters before choosing a pagination direction.
+  if (!dirHint && !String(meta.language || "").trim()) {
+    let arabic = 0, latin = 0;
+    for (const item of book.spine.spineItems.slice(0, 8)) {
+      try {
+        const doc = await book.load(item.href);
+        const t = (doc && doc.body && doc.body.textContent) || "";
+        arabic += (t.match(/[\u0600-\u06FF]/g) || []).length;
+        latin += (t.match(/[A-Za-z]/g) || []).length;
+      } catch (e) { /* unreadable section, try the next one */ }
+    }
+    // This reader is built for Arabic books, so ties stay right-to-left.
+    rtl = arabic >= latin;
+  }
   rendition = book.renderTo("viewer", {
     width: "100%", height: "100%",
     flow: "paginated", spread: "none",
@@ -479,45 +539,195 @@ async function openBook(id) {
   let startCfi;
   try { const p = await LocalStore.getProgress(id); startCfi = (p && p.cfi) || undefined; } catch (e) {}
 
-  // Tap zones + swipe, respecting RTL pagination (next page is to the left).
-  // epub.js renders into an <iframe>, and touch events inside it do NOT
-  // bubble to the parent document — so attach handlers to the iframe's
-  // document on every rendered section, not just to #viewer.
-  // In paginated mode the iframe is wider than the viewer (two columns,
-  // one visible), so its clientX must be mapped into parent coordinates
-  // via the frame element's rect before testing tap zones.
   const viewer = $("#viewer");
-  const handleGesture = (xInViewer, dx, dy) => {
-    if (!rendition || pdfState) return; // stale listener from a closed book
-    if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy)) { dx < 0 ? rendition.next() : rendition.prev(); return; }
-    if (Math.abs(dx) < 10 && Math.abs(dy) < 10) {
-      const w = viewer.clientWidth;
-      const leftThird = xInViewer < w / 3, rightThird = xInViewer > (2 * w) / 3;
-      if (!leftThird && !rightThird) { toggleImmersive(); return; }
-      if (rtl ? leftThird : rightThird) rendition.next();
-      else if (rtl ? rightThird : leftThird) rendition.prev();
-    }
+  epubState = {
+    book, bookId: id, rtl,
+    marker: false,
+    color: localStorage.getItem("hlColor") || "yellow",
+    anns: new Map(),
+    undo: [],
+    zoom: { s: 1, x: 0, y: 0 },
   };
+
+  /* ----- zoom: scale the epub container, same feel as the PDF reader ----- */
+  const epubBox = () => viewer.querySelector(".epub-container");
+  const applyZoom = () => {
+    const box = epubBox(); if (!box) return;
+    const z = epubState.zoom;
+    box.style.transformOrigin = "0 0";
+    box.style.transform = z.s === 1 && !z.x && !z.y ? "" : `translate(${z.x}px, ${z.y}px) scale(${z.s})`;
+  };
+  const clampZoom = () => {
+    const z = epubState.zoom, w = viewer.clientWidth, h = viewer.clientHeight;
+    if (z.s <= 1) { z.s = 1; z.x = 0; z.y = 0; return; }
+    z.x = Math.min(0, Math.max(w - w * z.s, z.x));
+    z.y = Math.min(0, Math.max(h - h * z.s, z.y));
+  };
+  const zoomTo = (scale, at) => {
+    const z = epubState.zoom;
+    const next = Math.min(4, Math.max(1, scale));
+    if (next === z.s) return;
+    z.x = at.x - (at.x - z.x) * (next / z.s);
+    z.y = at.y - (at.y - z.y) * (next / z.s);
+    z.s = next;
+    clampZoom(); applyZoom();
+  };
+
+  /* ----- highlights: epub.js CFI annotations over the selected text ----- */
+  const contentsOf = (doc) => rendition.getContents().find((c) => c.document === doc) || null;
+  const selectionRange = (doc) => {
+    const sel = doc.getSelection ? doc.getSelection() : null;
+    if (!sel || sel.isCollapsed || !sel.rangeCount) return null;
+    const r = sel.getRangeAt(0);
+    return r && !r.collapsed ? r : null;
+  };
+
+  let turning = false;
+  const locCfi = () => (rendition.location && rendition.location.start.cfi) || "";
+  const turn = async (dir) => {
+    if (!rendition || turning) return;
+    turning = true;
+    try {
+      const before = locCfi();
+      if (dir > 0) await rendition.next(); else await rendition.prev();
+      // Scanned/OCR books have one page per spine section, so epub.js cannot
+      // scroll inside them and the location never changes. Step to the
+      // neighbouring section instead of leaving the tap doing nothing.
+      if (locCfi() === before && rendition.location) {
+        const cur = rendition.location.start.index;
+        const next = Math.min(book.spine.length - 1, Math.max(0, cur + (dir > 0 ? 1 : -1)));
+        if (next !== cur) await rendition.display(book.spine.get(next).href);
+      }
+    } catch (e) { /* never let a gesture throw */ }
+    turning = false;
+  };
+  const tapAt = (xInViewer) => {
+    if (!rendition) return;
+    const w = viewer.clientWidth;
+    const leftThird = xInViewer < w / 3, rightThird = xInViewer > (2 * w) / 3;
+    if (!leftThird && !rightThird) { toggleImmersive(); return; }
+    if (leftThird) turn(1);
+    else if (rightThird) turn(-1);
+  };
+
   const bindGestures = (doc, inFrame) => {
-    let tx = 0, ty = 0;
-    const toViewerX = (clientX) => {
-      if (!inFrame) return clientX - viewer.getBoundingClientRect().left;
-      const fr = doc.defaultView.frameElement.getBoundingClientRect();
-      return fr.x + clientX - viewer.getBoundingClientRect().left;
+    let start = null, last = null, pinch = null, mode = null;
+
+    // In paginated mode the iframe is wider (or scaled) than the visible
+    // column, so map iframe coordinates back into the viewer before testing
+    // tap zones.
+    const toViewer = (clientX, clientY) => {
+      const vr = viewer.getBoundingClientRect();
+      if (!inFrame) return { x: clientX - vr.left, y: clientY - vr.top };
+      const frame = doc.defaultView.frameElement;
+      const fr = frame.getBoundingClientRect();
+      const k = fr.width / (frame.offsetWidth || fr.width || 1);
+      return { x: fr.left + clientX * k - vr.left, y: fr.top + clientY * k - vr.top };
     };
+    const dist = (a, b) => Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY);
+
     doc.addEventListener("touchstart", (e) => {
-      tx = e.touches[0].clientX; ty = e.touches[0].clientY;
+      if (!rendition || pdfState) return;
+      if (e.touches.length === 2) {
+        start = last = null; mode = "pinch";
+        pinch = { d0: dist(e.touches[0], e.touches[1]), s0: epubState.zoom.s };
+        return;
+      }
+      pinch = null; mode = null;
+      const t = e.touches[0];
+      start = last = { x: t.clientX, y: t.clientY };
     }, { passive: true });
+
+    doc.addEventListener("touchmove", (e) => {
+      if (!rendition || pdfState) return;
+      if (mode === "pinch" && pinch && e.touches.length === 2) {
+        e.preventDefault();
+        if (pinch.d0 > 0) {
+          const mid = toViewer((e.touches[0].clientX + e.touches[1].clientX) / 2,
+                               (e.touches[0].clientY + e.touches[1].clientY) / 2);
+          zoomTo(pinch.s0 * (dist(e.touches[0], e.touches[1]) / pinch.d0), mid);
+        }
+        return;
+      }
+      if (!start) return;
+      const t = e.touches[0];
+      const dx = t.clientX - start.x, dy = t.clientY - start.y;
+      if (epubState.zoom.s > 1) {
+        // Zoomed in: one finger pans the page instead of turning it.
+        e.preventDefault(); mode = "pan";
+        epubState.zoom.x += t.clientX - last.x;
+        epubState.zoom.y += t.clientY - last.y;
+        last = { x: t.clientX, y: t.clientY };
+        clampZoom(); applyZoom();
+        return;
+      }
+      // Horizontal drags must not be taken over by the browser as scrolls,
+      // or touchend never arrives and swipes are silently dropped.
+      if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy)) { e.preventDefault(); mode = "swipe"; }
+    }, { passive: false });
+
     doc.addEventListener("touchend", (e) => {
+      if (!rendition || pdfState) return;
+      const wasPinch = mode === "pinch", wasPan = mode === "pan";
+      const s0 = start;
+      start = last = pinch = null; mode = null;
+      if (wasPinch || wasPan || !s0) return;
       const t = e.changedTouches[0];
-      handleGesture(toViewerX(t.clientX), t.clientX - tx, t.clientY - ty);
+      const dx = t.clientX - s0.x, dy = t.clientY - s0.y;
+
+      if (inFrame && epubState.marker) {
+        const c = contentsOf(doc);
+        if (c && selectionRange(doc)) { addEpubHlFrom(c); return; }
+      }
+      if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy) * 1.2) { turn(dx < 0 ? 1 : -1); return; }
+      if (Math.abs(dx) < 12 && Math.abs(dy) < 12) tapAt(toViewer(t.clientX, t.clientY).x);
+    }, { passive: true });
+
+    doc.addEventListener("touchcancel", () => { start = last = pinch = null; mode = null; }, { passive: true });
+
+    // Desktop: drag to turn pages, drag-select still marks text.
+    let down = null;
+    doc.addEventListener("mousedown", (e) => { down = { x: e.clientX, y: e.clientY }; }, { passive: true });
+    doc.addEventListener("mouseup", (e) => {
+      if (!rendition || pdfState) return;
+      if (inFrame && epubState.marker) {
+        const c = contentsOf(doc);
+        if (c && selectionRange(doc)) { addEpubHlFrom(c); return; }
+      }
+      if (!down) return;
+      const dx = e.clientX - down.x, dy = e.clientY - down.y;
+      down = null;
+      if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy) * 1.2) turn(dx < 0 ? 1 : -1);
     }, { passive: true });
   };
+
+  const addEpubHlFrom = (contents) => {
+    if (!epubState || !epubState.marker) return false;
+    const range = selectionRange(contents.document);
+    if (!range) return false;
+    let cfi;
+    try { cfi = contents.cfiFromRange(range); } catch (e) { return false; }
+    if (!cfi) return false;
+    const row = {
+      id: "hl-" + (crypto.randomUUID ? crypto.randomUUID() : Date.now() + "-" + Math.random().toString(36).slice(2)),
+      bookId: id, kind: "cfi", cfi, color: epubState.color, createdAt: Date.now(),
+    };
+    epubState.anns.set(row.id, row);
+    addEpubAnnotation(row);
+    epubState.undo.push({ type: "add", id: row.id, cfi: row.cfi });
+    idbPut("highlights", row).catch(() => {});
+    $("#hlUndo").disabled = false;
+    try { contents.document.getSelection().removeAllRanges(); } catch (e) {}
+    if (navigator.vibrate) { try { navigator.vibrate(15); } catch (e) {} }
+    return true;
+  };
+
   bindGestures(document, false);
   rendition.on("rendered", () => {
     for (const c of rendition.getContents()) {
       if (!c._gestures) { c._gestures = true; bindGestures(c.document, true); }
     }
+    applyZoom();
   });
 
   try {
@@ -540,6 +750,13 @@ async function openBook(id) {
     if (rendition.location && rendition.location.start.index >= book.spine.length - 1) break;
     await rendition.next().catch(() => {});
   }
+
+  try {
+    const rows = await loadHighlights(id);
+    for (const row of rows) {
+      if (row && row.kind === "cfi" && row.cfi) { epubState.anns.set(row.id, row); addEpubAnnotation(row); }
+    }
+  } catch (e) { /* highlights are optional */ }
 
   rendition.on("relocated", (loc) => {
     // loc.start.percent is 0 unless locations are generated; derive the
@@ -577,7 +794,8 @@ function viewerClass(pdf) {
   $("#rowFont").hidden = pdf;
   $("#rowStep").hidden = !pdf;
   $("#lockBtn").hidden = !pdf;
-  $("#markerBtn").hidden = !pdf;
+  // Markers work in both modes: rects on PDF pages, CFI annotations in EPUB.
+  $("#markerBtn").hidden = false;
 }
 
 function pdfStep() {
@@ -1037,7 +1255,7 @@ $("#backBtn").addEventListener("click", () => {
   $("#hlBar").hidden = true;
   $("#markerBtn").classList.remove("active");
   if (rendition) { rendition.destroy(); rendition = null; }
-  book = null; currentBookId = null;
+  book = null; currentBookId = null; epubState = null;
   viewerClass(false);
   $("#reader").classList.remove("immersive");
   $("#reader").hidden = true;
