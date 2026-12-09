@@ -1,0 +1,35 @@
+name: Bug report
+description: Something is broken or looks wrong in the reader
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Please **never attach a copyrighted book**. A page
+        range screenshot or a tiny synthetic sample is perfect.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens?
+      description: What you did, what you expected, what you saw.
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device and browser
+      placeholder: "Pixel 7, Chrome 132 / iPhone 13, Safari 18"
+    validations:
+      required: true
+  - type: dropdown
+    id: format
+    attributes:
+      label: Book format
+      options: [EPUB, PDF (digital), PDF (scanned), Both, Not sure]
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: Screenshots or notes
+      description: Drag images here if they do not contain book content you can't share.

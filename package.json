@@ -1,0 +1,29 @@
+{
+  "name": "aura-reader",
+  "version": "1.0.0",
+  "description": "An offline-first Arabic reader for EPUB and PDF, with a fully local library, pinch-zoom, and marker highlights.",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/OWNER/aura-reader.git"
+  },
+  "keywords": [
+    "arabic",
+    "reader",
+    "epub",
+    "pdf",
+    "rtl",
+    "offline",
+    "pwa"
+  ],
+  "scripts": {
+    "dev": "node tests/serve.mjs",
+    "test": "node --check public/app.js && node tests/e2e.mjs",
+    "fixtures": "node tests/fixtures.mjs"
+  },
+  "devDependencies": {
+    "jszip": "^3.10.2",
+    "puppeteer": "^25.19.0"
+  }
+}

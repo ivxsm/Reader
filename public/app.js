@@ -1,0 +1,1029 @@
+/* Reader settings + library, persisted in Convex via /api. */
+const $ = (s) => document.querySelector(s);
+const APP_VERSION = "v25";
+
+const FONTS = {
+  amiri: "'Amiri', serif",
+  naskh: "'Noto Naskh Arabic', serif",
+  tajawal: "'Tajawal', sans-serif",
+  kufi: "'Reem Kufi', sans-serif",
+  system: "-apple-system, 'SF Arabic', sans-serif",
+};
+const THEMES = {
+  light: { body: { background: "#f7f3ec", color: "#1f1b16" } },
+  sepia: { body: { background: "#f4ecd8", color: "#3b2f22" } },
+  dark: { body: { background: "#121212", color: "#ddd5c7", "!": "important" } },
+};
+
+let settings = { fontSize: 20, lineHeight: 1.8, fontFamily: "amiri", theme: "sepia" };
+let book = null, rendition = null, currentBookId = null;
+let saveTimer = null;
+
+
+/* ===== Storage: on-device only (IndexedDB). Nothing is uploaded. ===== */
+
+const IDB_NAME = "aura-reader", IDB_VER = 1;
+let idbPromise = null;
+function openDb() {
+  if (!idbPromise) idbPromise = new Promise((resolve, reject) => {
+    const req = indexedDB.open(IDB_NAME, IDB_VER);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains("books")) db.createObjectStore("books", { keyPath: "id" });
+      if (!db.objectStoreNames.contains("progress")) db.createObjectStore("progress", { keyPath: "bookId" });
+      if (!db.objectStoreNames.contains("highlights")) {
+        db.createObjectStore("highlights", { keyPath: "id" }).createIndex("by_book", "bookId");
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+  return idbPromise;
+}
+async function idbTx(store, mode, fn) {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(store, mode);
+    const out = fn(tx.objectStore(store));
+    tx.oncomplete = () => resolve(out && "result" in out ? out.result : undefined);
+    tx.onerror = () => reject(tx.error);
+  });
+}
+const idbPut = (store, value) => idbTx(store, "readwrite", (s) => s.put(value));
+const idbGet = (store, key) => idbTx(store, "readonly", (s) => s.get(key));
+const idbAll = (store) => idbTx(store, "readonly", (s) => s.getAll());
+const idbDel = (store, key) => idbTx(store, "readwrite", (s) => s.delete(key));
+
+const LocalStore = {
+  async list() {
+    const rows = await idbAll("books");
+    return rows.sort((a, b) => b.addedAt - a.addedAt)
+      .map((b) => ({ id: b.id, title: b.title, size: b.size }));
+  },
+  async blob(id) {
+    const row = await idbGet("books", id);
+    if (!row) throw new Error("الكتاب غير موجود في المكتبة المحلية");
+    return row.blob.arrayBuffer();
+  },
+  async add(file, title) {
+    if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
+    const id = "local-" + (crypto.randomUUID ? crypto.randomUUID() : String(Date.now()) + Math.random().toString(36).slice(2));
+    try {
+      await idbPut("books", { id, title, size: file.size, blob: file, addedAt: Date.now() });
+    } catch (e) {
+      const q = e && (e.name === "QuotaExceededError" || /quota/i.test(String(e.message)));
+      throw new Error(q ? "لا توجد مساحة كافية على الجهاز لهذا الملف" : String(e.message || e));
+    }
+    return id;
+  },
+  async remove(id) {
+    await idbDel("books", id);
+    await idbDel("progress", id).catch(() => {});
+    const db = await openDb();
+    await new Promise((resolve) => {
+      const tx = db.transaction("highlights", "readwrite");
+      const idx = tx.objectStore("highlights").index("by_book");
+      idx.openCursor(IDBKeyRange.only(id)).onsuccess = (ev) => {
+        const cur = ev.target.result;
+        if (cur) { cur.delete(); cur.continue(); }
+      };
+      tx.oncomplete = resolve; tx.onerror = resolve;
+    });
+  },
+  async getProgress(id) { return (await idbGet("progress", id)) || null; },
+  async saveProgress(id, cfi, percent) {
+    await idbPut("progress", { bookId: id, cfi, percent, updatedAt: Date.now() });
+  },
+};
+
+/* ===== Marker highlights (always stored locally, never uploaded) ===== */
+
+const HL_COLORS = {
+  yellow: "rgba(255,224,106,.5)",
+  green: "rgba(154,222,138,.5)",
+  pink: "rgba(255,159,182,.5)",
+  blue: "rgba(143,200,255,.5)",
+};
+
+async function loadHighlights(bookId) {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("highlights", "readonly");
+    const rq = tx.objectStore("highlights").index("by_book").getAll(IDBKeyRange.only(bookId));
+    rq.onsuccess = () => resolve(rq.result || []);
+    rq.onerror = () => reject(rq.error);
+  });
+}
+
+function hlList(st, page) {
+  if (!st.hlByPage.has(page)) st.hlByPage.set(page, []);
+  return st.hlByPage.get(page);
+}
+
+function renderHighlights(st, page) {
+  const wrap = st.wraps[page - 1];
+  if (!wrap) return;
+  const layer = wrap.querySelector(".hl-layer");
+  if (!layer) return;
+  layer.replaceChildren(...hlList(st, page).map((h) => {
+    const d = document.createElement("div");
+    d.className = "hl-rect";
+    d.style.left = (h.rect.x * 100) + "%";
+    d.style.top = (h.rect.y * 100) + "%";
+    d.style.width = (h.rect.w * 100) + "%";
+    d.style.height = (h.rect.h * 100) + "%";
+    d.style.background = HL_COLORS[h.color] || HL_COLORS.yellow;
+    return d;
+  }));
+}
+
+/* Undo the last highlight action (added or deleted) for this book session. */
+function undoHighlight() {
+  const st = pdfState; if (!st || !st.undo || !st.undo.length) return false;
+  const last = st.undo.pop();
+  if (last.type === "add") {
+    st.hlByPage.set(last.hl.page, hlList(st, last.hl.page).filter((h) => h.id !== last.hl.id));
+    idbDel("highlights", last.hl.id).catch(() => {});
+  } else {
+    hlList(st, last.hl.page).push(last.hl);
+    idbPut("highlights", last.hl).catch(() => {});
+  }
+  renderHighlights(st, last.hl.page);
+  $("#hlUndo").disabled = !st.undo.length;
+  if (navigator.vibrate) { try { navigator.vibrate(12); } catch (e) {} }
+  return true;
+}
+
+function toggleMarker(on) {
+  const st = pdfState; if (!st || !st.capture) return;
+  st.marker = on == null ? !st.marker : on;
+  $("#markerBtn").classList.toggle("active", st.marker);
+  $("#hlBar").hidden = !st.marker;
+  st.capture.hidden = !st.marker;
+  $("#hlUndo").disabled = !st.undo.length;
+  if (st.marker) {
+    const r = st.viewer.getBoundingClientRect();
+    Object.assign(st.capture.style, {
+      top: r.top + "px", left: r.left + "px",
+      width: r.width + "px", height: r.height + "px",
+    });
+  }
+  refreshHlDots();
+}
+
+function refreshHlDots() {
+  const st = pdfState;
+  for (const d of $("#hlBar").querySelectorAll(".hl-dot")) {
+    d.classList.toggle("active", !!(st && d.dataset.color === st.color));
+  }
+}
+
+$("#markerBtn").addEventListener("click", () => toggleMarker());
+$("#hlBar").addEventListener("click", (e) => {
+  const dot = e.target.closest(".hl-dot");
+  if (dot) {
+    const st = pdfState; if (!st) return;
+    st.color = dot.dataset.color;
+    localStorage.setItem("hlColor", st.color);
+    refreshHlDots();
+    return;
+  }
+  if (e.target.closest("#hlUndo")) { undoHighlight(); return; }
+  if (e.target.closest("#hlDone")) toggleMarker(false);
+});
+document.addEventListener("keydown", (e) => {
+  if ((e.ctrlKey || e.metaKey) && (e.key === "z" || e.key === "Z") && pdfState) {
+    e.preventDefault();
+    undoHighlight();
+  }
+});
+
+/* Reader preferences live on the device. */
+function localSettings() { try { return JSON.parse(localStorage.getItem("readerSettings") || "null"); } catch (e) { return null; } }
+function saveLocalSettings() { localStorage.setItem("readerSettings", JSON.stringify(settings)); }
+
+
+
+/* Some PDF->EPUB converters store Arabic as presentation forms (U+FB50-U+FEFF)
+   in visual (reversed) order, which renders as disconnected unjoinable letters.
+   Detect it and restore logical order: reverse RTL runs, keep LTR runs
+   (Latin words, digits) intact, then NFKC-normalize back to base letters. */
+const PRES_FORMS = /[\uFB50-\uFDFF\uFE70-\uFEFF]/;
+const LTR_CHARS = /[A-Za-z0-9\u00C0-\u024F\u0660-\u0669]/;
+const graphemes = (s) => (typeof Intl !== "undefined" && Intl.Segmenter)
+  ? [...new Intl.Segmenter("ar", { granularity: "grapheme" }).segment(s)].map((x) => x.segment)
+  : [...s];
+function fixVisualWord(w) {
+  // Lam+shadda ligatures (FC5E-FC63) lose the lam in NFKC and vowel
+  // presentation forms gain a leading space — repair both before normalizing.
+  w = w.replace(/[\uFB50-\uFEFF]/g, (c) => {
+    const n = c.normalize("NFKC");
+    if (n.startsWith(" ")) {
+      return (c >= "\uFC5E" && c <= "\uFC63" ? "ل" : "") + n.replace(/ /g, "");
+    }
+    return c;
+  });
+  const runs = [];
+  let i = 0;
+  while (i < w.length) {
+    const isL = LTR_CHARS.test(w[i]);
+    let j = i;
+    while (j < w.length && LTR_CHARS.test(w[j]) === isL) j++;
+    runs.push({ ltr: isL, text: w.slice(i, j) });
+    i = j;
+  }
+  let out = "";
+  for (let k = runs.length - 1; k >= 0; k--) {
+    const r = runs[k];
+    out += r.ltr ? r.text : graphemes(r.text).reverse().join("");
+  }
+  out = out.normalize("NFKC");
+  // The converter also transposes the definite article: stored "الم" comes
+  // back as "امل". Fix it only inside words that mix presentation forms and
+  // plain letters, so genuine words like "املأ" elsewhere stay untouched.
+  out = out.replace(/^([وفبك]?)(امل)(?=[\u0621-\u064A\u0671-\u06D3])/, "$1الم");
+  return out;
+}
+function fixVisualOrder(s) {
+  if (!PRES_FORMS.test(s)) return s;
+  // Visual order is reversed at the word level too; whitespace tokens are
+  // symmetric so a plain reverse of the token list restores reading order.
+  return s.split(/(\s+)/).reverse()
+    .map((tok) => (/^\s+$/.test(tok) ? tok : (PRES_FORMS.test(tok) || /[\u0621-\u064A]/.test(tok) ? fixVisualWord(tok) : tok)))
+    .join("");
+}
+
+/* Rewrite every text node of every XHTML file in the epub if needed.
+   Returns the original buffer untouched when nothing looks broken. */
+async function normalizeEpub(buf) {
+  if (typeof JSZip === "undefined") return buf;
+  const zip = await JSZip.loadAsync(buf);
+  let changed = false;
+  const names = Object.keys(zip.files).filter((n) => /\.(xhtml|html|htm)$/i.test(n));
+  for (const name of names) {
+    const file = zip.file(name);
+    if (!file) continue;
+    const text = await file.async("string");
+    if (!PRES_FORMS.test(text)) continue;
+    const doc = new DOMParser().parseFromString(text, "application/xhtml+xml");
+    if (doc.querySelector("parsererror")) continue;
+    const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+    let node, touched = false;
+    while ((node = walker.nextNode())) {
+      const fixed = fixVisualOrder(node.nodeValue);
+      if (fixed !== node.nodeValue) { node.nodeValue = fixed; touched = true; }
+    }
+    if (touched) {
+      zip.file(name, new XMLSerializer().serializeToString(doc));
+      changed = true;
+    }
+  }
+  if (!changed) return buf;
+  return zip.generateAsync({ type: "arraybuffer", mimeType: "application/epub+zip" });
+}
+
+/* ===== Library ===== */
+
+async function loadSettings() {
+  settings = localSettings() || settings;
+  document.documentElement.dataset.theme = settings.theme;
+  renderSettings();
+}
+
+function renderSettings() {
+  $("#fontSizeVal").textContent = settings.fontSize;
+  $("#lineHeightVal").textContent = settings.lineHeight;
+  $("#stepVal").textContent = pdfStep() + "%";
+  for (const b of $("#fontChips").children) b.classList.toggle("active", b.dataset.font === settings.fontFamily);
+  for (const b of $("#themeChips").children) b.classList.toggle("active", b.dataset.theme === settings.theme);
+  document.documentElement.dataset.theme = settings.theme;
+}
+
+function applyToRendition() {
+  if (!rendition) return;
+  rendition.themes.fontSize(`${settings.fontSize}px`);
+  rendition.themes.override("line-height", `${settings.lineHeight}`);
+  rendition.themes.font(FONTS[settings.fontFamily] || FONTS.amiri);
+  rendition.themes.select(settings.theme);
+  for (const [name, rules] of Object.entries(THEMES)) rendition.themes.register(name, rules);
+  rendition.themes.select(settings.theme);
+}
+
+async function saveSettings() {
+  renderSettings();
+  applyToRendition();
+  saveLocalSettings();
+}
+
+document.querySelectorAll("[data-step]").forEach((btn) =>
+  btn.addEventListener("click", () => {
+    if (btn.dataset.step === "pstep") {
+      const v = Math.min(95, Math.max(40, pdfStep() + Number(btn.dataset.dir) * 5));
+      localStorage.setItem("pdfStep", v);
+      renderSettings();
+      return;
+    }
+    if (btn.dataset.step === "size") settings.fontSize = Math.min(40, Math.max(12, settings.fontSize + Number(btn.dataset.dir)));
+    else settings.lineHeight = Math.round(Math.min(2.6, Math.max(1.2, settings.lineHeight + Number(btn.dataset.dir) * 0.1) * 10) / 10);
+    saveSettings();
+  })
+);
+$("#fontChips").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-font]"); if (!b) return;
+  settings.fontFamily = b.dataset.font; saveSettings();
+});
+$("#themeChips").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-theme]"); if (!b) return;
+  settings.theme = b.dataset.theme; saveSettings();
+});
+
+/* ===== Library ===== */
+
+function fmtSize(n) {
+  return n > 1048576 ? (n / 1048576).toFixed(1) + " MB" : Math.round(n / 1024) + " KB";
+}
+function esc(s) { return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+
+async function renderLibrary() {
+  const list = $("#bookList");
+  let books = [];
+  try { books = await LocalStore.list(); }
+  catch (e) {
+    list.innerHTML = `<div class="empty">تعذر تحميل المكتبة<br/>${esc(String(e.message || e))}</div>`;
+    return;
+  }
+  if (!books.length) {
+    list.innerHTML = `<div class="empty">المكتبة فارغة<br/>أضف ملف EPUB أو PDF من جهازك — يبقى على جهازك فقط</div>`;
+    return;
+  }
+  list.innerHTML = books.map((b) => `
+    <div class="book" data-id="${b.id}" data-title="${esc(b.title)}">
+      <div class="meta">
+        <div class="title">${esc(b.title)}</div>
+        <div class="sub">${fmtSize(b.size)}</div>
+      </div>
+      <button class="del" data-del="${b.id}">🗑</button>
+    </div>`).join("");
+}
+
+
+$("#bookList").addEventListener("click", async (e) => {
+  const del = e.target.closest("[data-del]");
+  if (del) {
+    e.stopPropagation();
+    if (confirm("حذف هذا الكتاب؟")) {
+      await LocalStore.remove(del.dataset.del);
+      renderLibrary();
+    }
+    return;
+  }
+  const item = e.target.closest("[data-id]");
+  if (item) openBook(item.dataset.id);
+});
+
+$("#uploadBtn").addEventListener("click", () => $("#fileInput").click());
+$("#fileInput").addEventListener("change", async (e) => {
+  for (const file of e.target.files) {
+    const title = file.name.replace(/\.(epub|pdf)$/i, "");
+    try { await LocalStore.add(file, title); }
+    catch (err) { alert(String(err.message || err)); }
+  }
+  e.target.value = "";
+  renderLibrary();
+});
+
+/* ===== Reader ===== */
+
+async function openBook(id) {
+  currentBookId = id;
+  $("#library").hidden = true;
+  $("#reader").hidden = false;
+  $("#viewer").innerHTML = `<div class="loading">جارٍ فتح الكتاب…</div>`;
+
+  let buf;
+  try {
+    buf = await LocalStore.blob(id);
+  } catch (e) {
+    $("#viewer").innerHTML = `<div class="loading error">${esc(String(e.message || e))}</div>`;
+    return;
+  }
+  $("#viewer").innerHTML = "";
+  viewerClass(false);
+  const head = new Uint8Array(buf.slice(0, 5));
+  if (String.fromCharCode.apply(null, head) === "%PDF-") return openPdf(id, buf);
+  if (typeof ePub === "undefined") {
+    $("#viewer").innerHTML = `<div class="loading error">تعذر تحميل مكتبة epub.js من الشبكة</div>`;
+    return;
+  }
+  try { buf = await normalizeEpub(buf); } catch (e) { /* keep the original file */ }
+  book = ePub(buf);
+  try { await book.opened; } catch (e) { /* metadata may be missing; fall back to LTR */ }
+  const meta = (book.package && book.package.metadata) || {};
+  const rtl = meta.direction === "rtl" || String(meta.language || "").toLowerCase().startsWith("ar");
+  rendition = book.renderTo("viewer", {
+    width: "100%", height: "100%",
+    flow: "paginated", spread: "none",
+    allowScriptedContent: false,
+    direction: rtl ? "rtl" : "ltr",
+  });
+  applyToRendition();
+
+  const { title } = (await LocalStore.list()).find((b) => b.id === id) || {};
+  $("#bookTitle").textContent = title || "";
+
+  let startCfi;
+  try { const p = await LocalStore.getProgress(id); startCfi = (p && p.cfi) || undefined; } catch (e) {}
+
+  // Tap zones + swipe, respecting RTL pagination (next page is to the left).
+  // epub.js renders into an <iframe>, and touch events inside it do NOT
+  // bubble to the parent document — so attach handlers to the iframe's
+  // document on every rendered section, not just to #viewer.
+  // In paginated mode the iframe is wider than the viewer (two columns,
+  // one visible), so its clientX must be mapped into parent coordinates
+  // via the frame element's rect before testing tap zones.
+  const viewer = $("#viewer");
+  const handleGesture = (xInViewer, dx, dy) => {
+    if (!rendition || pdfState) return; // stale listener from a closed book
+    if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy)) { dx < 0 ? rendition.next() : rendition.prev(); return; }
+    if (Math.abs(dx) < 10 && Math.abs(dy) < 10) {
+      const w = viewer.clientWidth;
+      const leftThird = xInViewer < w / 3, rightThird = xInViewer > (2 * w) / 3;
+      if (!leftThird && !rightThird) { toggleImmersive(); return; }
+      if (rtl ? leftThird : rightThird) rendition.next();
+      else if (rtl ? rightThird : leftThird) rendition.prev();
+    }
+  };
+  const bindGestures = (doc, inFrame) => {
+    let tx = 0, ty = 0;
+    const toViewerX = (clientX) => {
+      if (!inFrame) return clientX - viewer.getBoundingClientRect().left;
+      const fr = doc.defaultView.frameElement.getBoundingClientRect();
+      return fr.x + clientX - viewer.getBoundingClientRect().left;
+    };
+    doc.addEventListener("touchstart", (e) => {
+      tx = e.touches[0].clientX; ty = e.touches[0].clientY;
+    }, { passive: true });
+    doc.addEventListener("touchend", (e) => {
+      const t = e.changedTouches[0];
+      handleGesture(toViewerX(t.clientX), t.clientX - tx, t.clientY - ty);
+    }, { passive: true });
+  };
+  bindGestures(document, false);
+  rendition.on("rendered", () => {
+    for (const c of rendition.getContents()) {
+      if (!c._gestures) { c._gestures = true; bindGestures(c.document, true); }
+    }
+  });
+
+  try {
+    await rendition.display(startCfi || undefined);
+  } catch (e) {
+    // A stale/invalid CFI must never block rendering — fall back to page 1.
+    try { await rendition.display(); }
+    catch (e2) { $("#viewer").innerHTML = `<div class="loading error">تعذر عرض الكتاب: ${esc(String(e2.message || e2))}</div>`; }
+  }
+
+  rendition.on("relocated", (loc) => {
+    // loc.start.percent is 0 unless locations are generated; derive the
+    // percentage from the spine position + page within the section instead.
+    const d = loc.start.displayed || { page: 1, total: 1 };
+    const frac = (loc.start.index + (d.page - 1) / d.total) / book.spine.length;
+    const pct = Math.min(100, Math.round(Math.max(0, frac) * 100));
+    $("#percent").textContent = pct + "%";
+    localStorage.setItem(`pos:${id}`, JSON.stringify({ cfi: loc.start.cfi, percent: pct }));
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      LocalStore.saveProgress(id, loc.start.cfi, pct).catch(() => {});
+    }, 800);
+  });
+
+  document.onkeyup = (e) => {
+    if (pdfState) { pdfTurn(e.key === "ArrowLeft" ? 1 : e.key === "ArrowRight" ? -1 : 0); return; }
+    if (!rendition) return;
+    if (e.key === "ArrowLeft") rendition.next();
+    if (e.key === "ArrowRight") rendition.prev();
+  };
+}
+
+/* ===== PDF reader (pdf.js, lazy page rendering) ===== */
+
+const PDF_ZOOM_MIN = 0.7, PDF_ZOOM_MAX = 3;
+const PDF_STEP_DEFAULT = 85; // % of viewport height per single tap
+let pdfState = null;
+
+function viewerClass(pdf) {
+  $("#viewer").classList.toggle("pdf", pdf);
+  document.body.classList.toggle("pdf-mode", pdf);
+  $("#rowSize").hidden = pdf;
+  $("#rowLine").hidden = pdf;
+  $("#rowFont").hidden = pdf;
+  $("#rowStep").hidden = !pdf;
+  $("#lockBtn").hidden = !pdf;
+  $("#markerBtn").hidden = !pdf;
+}
+
+function pdfStep() {
+  const v = parseInt(localStorage.getItem("pdfStep")) || PDF_STEP_DEFAULT;
+  return Math.min(95, Math.max(40, v));
+}
+
+async function openPdf(id, buf) {
+  if (typeof pdfjsLib === "undefined") {
+    $("#viewer").innerHTML = `<div class="loading error">تعذر تحميل مكتبة pdf.js من الشبكة</div>`;
+    return;
+  }
+  viewerClass(true);
+  pdfjsLib.GlobalWorkerOptions.workerSrc = "vendor/pdf.worker.min.js";
+  let doc;
+  try { doc = await pdfjsLib.getDocument({ data: buf }).promise; }
+  catch (e) {
+    $("#viewer").innerHTML = `<div class="loading error">تعذر فتح ملف PDF: ${esc(String(e.message || e))}</div>`;
+    return;
+  }
+  const { title } = (await LocalStore.list()).find((b) => b.id === id) || {};
+  $("#bookTitle").textContent = title || "";
+
+  let startPage = 1;
+  try {
+    const p = await LocalStore.getProgress(id);
+    if (p && p.cfi && p.cfi.startsWith("page:")) startPage = Math.min(doc.numPages, parseInt(p.cfi.slice(5)) || 1);
+  } catch (e) {}
+
+  const viewer = $("#viewer");
+  const scroller = document.createElement("div");
+  scroller.className = "pdf-pages";
+  viewer.innerHTML = "";
+  viewer.appendChild(scroller);
+
+  const zoom = Math.min(PDF_ZOOM_MAX, Math.max(PDF_ZOOM_MIN, parseFloat(localStorage.getItem("pdfZoom")) || 1));
+  const st = { id, doc, viewer, scroller, wraps: [], ratios: new Array(doc.numPages).fill(null),
+               rendered: new Map(), rendering: new Set(), zoom, curPage: startPage, observer: null,
+               marker: false, color: localStorage.getItem("hlColor") || "yellow",
+               hlByPage: new Map(), capture: null, undo: [] };
+  pdfState = st;
+  renderSettings();
+  setLockX(pdfLockX()); // re-apply the saved horizontal-scroll lock (updates the icon)
+
+  for (let i = 1; i <= doc.numPages; i++) {
+    const wrap = document.createElement("div");
+    wrap.className = "pdf-page";
+    wrap.dataset.page = i;
+    wrap.innerHTML = `<div class="pdf-ph">${i} / ${doc.numPages}</div><div class="hl-layer"></div>`;
+    scroller.appendChild(wrap);
+    st.wraps.push(wrap);
+  }
+
+  // Capture overlay for marker drawing: with touch-action:none the browser
+  // never scrolls while marking, and coordinates stay stable.
+  const capture = document.createElement("div");
+  capture.className = "hl-capture";
+  capture.hidden = true;
+  document.body.appendChild(capture);
+  st.capture = capture;
+
+  const pageAt = (clientY) => {
+    for (let i = 0; i < st.wraps.length; i++) {
+      const r = st.wraps[i].getBoundingClientRect();
+      if (clientY >= r.top && clientY < r.bottom) return i + 1;
+      if (r.top > clientY) break;
+    }
+    return 0;
+  };
+  let draw = null;
+  const normRect = (d, t) => {
+    const left = Math.min(d.x0, t.clientX), right = Math.max(d.x0, t.clientX);
+    const top = Math.min(d.y0, t.clientY), bottom = Math.max(d.y0, t.clientY);
+    const x = Math.max(0, (left - d.pr.left) / d.pr.width);
+    const y = Math.max(0, (top - d.pr.top) / d.pr.height);
+    return {
+      x, y,
+      w: Math.min(1 - x, (right - left) / d.pr.width),
+      h: Math.min(1 - y, (bottom - top) / d.pr.height),
+    };
+  };
+  capture.addEventListener("touchstart", (e) => {
+    if (!st.marker || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const page = pageAt(t.clientY);
+    if (!page) return;
+    e.preventDefault();
+    const pr = st.wraps[page - 1].getBoundingClientRect();
+    draw = { page, pr, x0: t.clientX, y0: t.clientY, moved: false, rect: null, el: document.createElement("div") };
+    draw.el.className = "hl-rect";
+    draw.el.style.background = HL_COLORS[st.color] || HL_COLORS.yellow;
+    const layer = st.wraps[page - 1].querySelector(".hl-layer");
+    if (layer) layer.appendChild(draw.el);
+  }, { passive: false });
+  capture.addEventListener("touchmove", (e) => {
+    if (!draw) return;
+    e.preventDefault();
+    const t = e.touches[0];
+    if (Math.abs(t.clientX - draw.x0) > 6 || Math.abs(t.clientY - draw.y0) > 6) draw.moved = true;
+    const r = normRect(draw, t);
+    draw.rect = r;
+    draw.el.style.left = (r.x * 100) + "%";
+    draw.el.style.top = (r.y * 100) + "%";
+    draw.el.style.width = (r.w * 100) + "%";
+    draw.el.style.height = (r.h * 100) + "%";
+  }, { passive: false });
+  capture.addEventListener("touchend", (e) => {
+    if (!draw) return;
+    e.preventDefault();
+    const d = draw; draw = null;
+    d.el.remove();
+    const t = e.changedTouches[0];
+    const px = (t.clientX - d.pr.left) / d.pr.width;
+    const py = (t.clientY - d.pr.top) / d.pr.height;
+    if (!d.moved) {
+      // tap on an existing highlight removes it
+      const list = hlList(st, d.page);
+      const hit = [...list].reverse().find((h) =>
+        px >= h.rect.x && px <= h.rect.x + h.rect.w && py >= h.rect.y && py <= h.rect.y + h.rect.h);
+      if (hit) {
+        st.hlByPage.set(d.page, list.filter((h) => h.id !== hit.id));
+        renderHighlights(st, d.page);
+        idbDel("highlights", hit.id).catch(() => {});
+        st.undo.push({ type: "delete", hl: hit });
+        $("#hlUndo").disabled = false;
+        if (navigator.vibrate) { try { navigator.vibrate([10, 40]); } catch (err) {} }
+      }
+      return;
+    }
+    const r = d.rect;
+    if (!r || r.w < 0.03 || r.h < 0.006) { renderHighlights(st, d.page); return; }
+    const hl = {
+      id: "hl-" + (crypto.randomUUID ? crypto.randomUUID() : String(Date.now())),
+      bookId: st.id, page: d.page, rect: r, color: st.color, createdAt: Date.now(),
+    };
+    hlList(st, d.page).push(hl);
+    renderHighlights(st, d.page);
+    idbPut("highlights", hl).catch(() => {});
+    st.undo.push({ type: "add", hl });
+    $("#hlUndo").disabled = false;
+    if (navigator.vibrate) { try { navigator.vibrate(15); } catch (err) {} }
+  }, { passive: false });
+
+  loadHighlights(id).then((list) => {
+    for (const h of list) hlList(st, h.page).push(h);
+    for (const page of st.hlByPage.keys()) renderHighlights(st, page);
+  }).catch(() => {});
+
+  st.observer = new IntersectionObserver((entries) => {
+    for (const en of entries) if (en.isIntersecting) renderPdfPage(Number(en.target.dataset.page));
+  }, { root: viewer, rootMargin: "1500px 0px" });
+  st.wraps.forEach((w) => st.observer.observe(w));
+
+  sizePdfPages();
+  // jump to the saved page once the first pages have real heights
+  requestAnimationFrame(() => {
+    const w = st.wraps[startPage - 1];
+    if (startPage > 1 && w) viewer.scrollTop = w.offsetTop - 4;
+    snapReadingX();
+  });
+
+  // Compute every page's real aspect ratio in the background so placeholder
+  // heights stop shifting while you scroll (the source of scroll jank).
+  let ratioCursor = 0;
+  const computeRatios = async () => {
+    if (pdfState !== st) return;
+    const end = Math.min(st.doc.numPages, ratioCursor + 20);
+    for (; ratioCursor < end; ratioCursor++) {
+      if (st.ratios[ratioCursor] != null) continue;
+      try {
+        const pg = await st.doc.getPage(ratioCursor + 1);
+        const vp = pg.getViewport({ scale: 1 });
+        st.ratios[ratioCursor] = vp.height / vp.width;
+      } catch (e) { st.ratios[ratioCursor] = 1.414; }
+    }
+    if (pdfState === st) { sizePdfPages(); if (ratioCursor < st.doc.numPages) setTimeout(computeRatios, 60); }
+  };
+  computeRatios();
+
+  // Touch zones: left 37.5% = tap to advance lines / double-tap = next page;
+  // right 37.5% = same backwards; middle 25% is a dead zone (used for the
+  // long-press popup instead). Any touch that MOVED is a manual drag — the
+  // browser's native scroll handles it and no tap action fires, so you can
+  // swipe-scroll freely from anywhere on the screen.
+  const TAP_SLOP = 12, TAP_MS = 350;
+  let tx = 0, ty = 0, tTime = 0, multi = false, pinch = null;
+  const tapZone = (clientX) => {
+    const x = clientX - viewer.getBoundingClientRect().left, w = viewer.clientWidth;
+    return x < w * 0.375 ? 1 : x > w * 0.625 ? -1 : 0; // 1=forward(left, RTL), 0=middle
+  };
+  const cancelAnim = () => { if (pdfAnim) { cancelAnimationFrame(pdfAnim); pdfAnim = null; } };
+  scroller.addEventListener("touchstart", (e) => {
+    if (e.touches.length === 2) {
+      multi = true;
+      const [a, b] = [e.touches[0], e.touches[1]];
+      const sr = scroller.getBoundingClientRect();
+      const mx = (a.clientX + b.clientX) / 2, my = (a.clientY + b.clientY) / 2;
+      pinch = { d0: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) || 1,
+                z0: st.zoom, mx, my, ax: mx - sr.left, ay: my - sr.top, z: st.zoom };
+      scroller.style.transformOrigin = `${pinch.ax}px ${pinch.ay}px`;
+      return;
+    }
+    if (e.touches.length > 1) { multi = true; return; }
+    multi = false;
+    cancelAnim(); // user grabbed the screen — stop any running tap animation
+    tx = e.touches[0].clientX; ty = e.touches[0].clientY; tTime = Date.now();
+  }, { passive: true });
+  scroller.addEventListener("touchmove", (e) => {
+    if (pinch && e.touches.length === 2) {
+      const [a, b] = [e.touches[0], e.touches[1]];
+      const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) || 1;
+      pinch.z = Math.min(PDF_ZOOM_MAX, Math.max(PDF_ZOOM_MIN, pinch.z0 * d / pinch.d0));
+      scroller.style.transform = `scale(${pinch.z / pinch.z0})`; // live preview, no re-render
+      return;
+    }
+  }, { passive: true });
+  // While locked, cancel horizontal-dominant swipes before the browser pans —
+  // otherwise a fast fling drags the page sideways for a frame and the pin
+  // snaps it back (visible jerk).
+  scroller.addEventListener("touchmove", (e) => {
+    if (!st.viewer.classList.contains("lock-x") || e.touches.length !== 1) return;
+    const dx = Math.abs(e.touches[0].clientX - tx), dy = Math.abs(e.touches[0].clientY - ty);
+    if (dx > 8 && dx > dy) e.preventDefault();
+  }, { passive: false });
+  scroller.addEventListener("contextmenu", (e) => e.preventDefault());
+  let lastTap = { t: 0, side: 0, timer: null };
+  scroller.addEventListener("touchend", (e) => {
+    if (pinch && e.touches.length < 2) {
+      // pinch released: commit the final zoom at the anchor
+      scroller.style.transform = "";
+      const p = pinch; pinch = null;
+      commitZoom(p.z, p.mx, p.my, p.z0);
+      return;
+    }
+    if (multi) return;
+    const t = e.changedTouches[0];
+    const dx = t.clientX - tx, dy = t.clientY - ty;
+    // moved (drag/swipe) or held too long → not a tap, native scroll already handled it
+    if (Math.abs(dx) > TAP_SLOP || Math.abs(dy) > TAP_SLOP || Date.now() - tTime > TAP_MS) return;
+    const side = tapZone(t.clientX);
+    const now = Date.now();
+    if (!side) {
+      // middle: single tap hides/shows the bars (immersive reading)
+      clearTimeout(lastTap.timer);
+      lastTap = { t: 0, side: 0, timer: null };
+      if (navigator.vibrate) { try { navigator.vibrate(20); } catch (e) {} }
+      toggleImmersive();
+      return;
+    }
+    if (lastTap.side === side && now - lastTap.t < 300) {
+      clearTimeout(lastTap.timer);
+      lastTap = { t: 0, side: 0, timer: null };
+      pdfTurn(side);
+      return;
+    }
+    clearTimeout(lastTap.timer);
+    lastTap = {
+      t: now, side,
+      timer: setTimeout(() => {
+        lastTap = { t: 0, side: 0, timer: null };
+        animateScroll(viewer.scrollTop + viewer.clientHeight * (pdfStep() / 100) * side);
+      }, 270),
+    };
+  }, { passive: true });
+
+  let scrollRaf = null;
+  viewer.addEventListener("scroll", () => {
+    if (scrollRaf) return;
+    scrollRaf = requestAnimationFrame(() => {
+      scrollRaf = null;
+      if (!pdfState || pdfState !== st) return;
+      if (st.viewer.classList.contains("lock-x") && viewer.scrollLeft !== 0) {
+        viewer.scrollLeft = 0; // no horizontal range exists while locked
+      }
+      const mid = viewer.scrollTop + viewer.clientHeight / 2;
+      let no = st.curPage;
+      for (let i = 0; i < st.wraps.length; i++) {
+        const w = st.wraps[i];
+        if (mid >= w.offsetTop && mid < w.offsetTop + w.offsetHeight) { no = i + 1; break; }
+      }
+      if (st.dirty && st.dirty.size) renderVisiblePdf(1); // sharpen near pages
+      if (no !== st.curPage) {
+        st.curPage = no;
+        $("#percent").textContent = `${no} / ${st.doc.numPages}`;
+        clearTimeout(saveTimer);
+        saveTimer = setTimeout(() => {
+          LocalStore.saveProgress(st.id, `page:${no}`, Math.round((no / st.doc.numPages) * 100)).catch(() => {});
+        }, 800);
+      }
+    });
+  }, { passive: true });
+
+  $("#percent").textContent = `${startPage} / ${doc.numPages}`;
+}
+
+/* Set a page wrap's height, compensating scrollTop when pages above the
+   viewport change size — otherwise background ratio fixes jump the view. */
+function setWrapSize(wrap, wCss, hCss) {
+  const st = pdfState; if (!st) { wrap.style.height = hCss + "px"; return; }
+  const v = st.viewer;
+  if (wrap.offsetTop < v.scrollTop && Math.abs(wrap.offsetHeight - hCss) > 1) {
+    v.scrollTop += hCss - wrap.offsetHeight;
+  }
+  wrap.style.width = wCss + "px";
+  wrap.style.height = hCss + "px";
+}
+
+function sizePdfPages(fast) {
+  const st = pdfState; if (!st) return;
+  const w = st.viewer.clientWidth * st.zoom;
+  st.wraps.forEach((wrap, i) => {
+    const h = Math.round(w * (st.ratios[i] || 1.414));
+    if (fast) { wrap.style.width = w + "px"; wrap.style.height = h + "px"; }
+    else setWrapSize(wrap, w, h); // compensates scroll for pages above the view
+  });
+}
+
+async function renderPdfPage(no, force) {
+  const st = pdfState;
+  if (!st || st.rendering.has(no) || no < 1 || no > st.doc.numPages) return;
+  if (!force && st.rendered.has(no)) return;
+  st.rendering.add(no);
+  try {
+    const page = await st.doc.getPage(no);
+    const vp1 = page.getViewport({ scale: 1 });
+    st.ratios[no - 1] = vp1.height / vp1.width;
+    const zoom = st.zoom;
+    const cssW = st.viewer.clientWidth;
+    setWrapSize(st.wraps[no - 1], Math.round(cssW * zoom), Math.round(cssW * zoom * (vp1.height / vp1.width)));
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const vp = page.getViewport({ scale: zoom * dpr * (cssW / vp1.width) });
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.floor(vp.width);
+    canvas.height = Math.floor(vp.height);
+    await page.render({ canvasContext: canvas.getContext("2d", { alpha: false }), viewport: vp }).promise;
+    const wrap = st.wraps[no - 1];
+    const layer = wrap.querySelector(".hl-layer");
+    wrap.replaceChildren(canvas);
+    if (layer) wrap.appendChild(layer); // highlights stay above the page
+    st.rendered.set(no, canvas);
+    if (st.dirty) st.dirty.delete(no);
+    // keep memory bounded: drop canvases far from the current page
+    if (st.rendered.size > 16) {
+      for (const [n, c] of st.rendered) {
+        if (Math.abs(n - st.curPage) > 10) { c.parentElement.replaceChildren(); st.rendered.delete(n); }
+      }
+    }
+  } catch (e) { /* a failed page render retries on the next intersection */ }
+  finally { st.rendering.delete(no); }
+}
+
+/* Eased vertical scroll for tap actions (~420ms ease-in-out cubic).
+   Cancelled by any new touch on the screen (see touchstart handler). */
+let pdfAnim = null;
+function animateScroll(target) {
+  const st = pdfState; if (!st) return;
+  const v = st.viewer;
+  const max = v.scrollHeight - v.clientHeight;
+  target = Math.max(0, Math.min(max, target));
+  if (pdfAnim) cancelAnimationFrame(pdfAnim);
+  const start = v.scrollTop, dist = target - start, dur = 420, t0 = performance.now();
+  const ease = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
+  const step = (now) => {
+    if (pdfState !== st) { pdfAnim = null; return; }
+    const k = Math.min(1, (now - t0) / dur);
+    v.scrollTop = start + dist * ease(k);
+    pdfAnim = k < 1 ? requestAnimationFrame(step) : null;
+  };
+  pdfAnim = requestAnimationFrame(step);
+}
+
+function pdfTurn(dir) {
+  const st = pdfState; if (!st || !dir) return;
+  const target = st.wraps[st.curPage - 1 + dir];
+  if (target) {
+    snapReadingX();
+    animateScroll(target.offsetTop - 4);
+  }
+}
+
+/* Horizontal scroll lock: long-press the middle of the screen → popup. */
+function pdfLockX() { return localStorage.getItem("pdfLockX") === "1"; }
+function setLockX(on) {
+  const st = pdfState; if (!st) return;
+  const v = st.viewer;
+  if (on && !v.classList.contains("lock-x")) {
+    // Capture the position, then remove the horizontal scroll range entirely
+    // and keep the view identical by offsetting the page content instead.
+    st.lockSavedX = v.scrollLeft;
+    st.scroller.style.marginLeft = -st.lockSavedX + "px";
+    v.scrollLeft = 0;
+    v.classList.add("lock-x");
+  } else if (!on && v.classList.contains("lock-x")) {
+    // restore geometry first (the browser auto-adjusts scrollLeft when the
+    // offset is removed), then re-apply the saved position
+    v.classList.remove("lock-x");
+    st.scroller.style.marginLeft = "";
+    v.scrollLeft = st.lockSavedX || 0;
+  }
+  if (on) localStorage.setItem("pdfLockX", "1");
+  else localStorage.setItem("pdfLockX", "");
+  $("#lockBtn").textContent = on ? "🔒" : "🔓";
+}
+$("#lockBtn").addEventListener("click", () => setLockX(!pdfLockX()));
+
+/* Immersive reading: long-press the middle to hide/show the bars. */
+function toggleImmersive() {
+  $("#reader").classList.toggle("immersive");
+}
+
+/* Zoomed pages overflow horizontally; Arabic reads from the right edge, so
+   start (and page turns) pinned to the rightmost position. */
+function snapReadingX() {
+  const st = pdfState; if (!st || st.viewer.classList.contains("lock-x")) return;
+  const target = st.viewer.scrollWidth - st.viewer.clientWidth;
+  if (st.viewer.scrollLeft !== target) st.viewer.scrollLeft = target;
+}
+
+/* Commit a new zoom level (pinch release / double-tap toggle), keeping the
+   content under the anchor point visually in place. z0 = zoom before. */
+function commitZoom(z2, anchorX, anchorY, z0) {
+  const st = pdfState; if (!st) return;
+  const v = st.viewer, vr = v.getBoundingClientRect();
+  z2 = Math.min(PDF_ZOOM_MAX, Math.max(PDF_ZOOM_MIN, z2));
+  const s = z2 / z0;
+  if (Math.abs(s - 1) < 0.005) { st.zoom = z2; return; }
+  const ax = anchorX - vr.left, ay = anchorY - vr.top;
+  const contentY = v.scrollTop + ay;
+  const contentX = v.scrollLeft + ax;
+  st.zoom = z2;
+  localStorage.setItem("pdfZoom", String(z2));
+  // Existing canvases stretch with their page boxes (CSS 100%): the new zoom
+  // appears instantly. They are re-rendered at the new resolution page by
+  // page while you read — no blank pause, no full-document scan.
+  st.dirty = new Set(st.rendered.keys());
+  sizePdfPages(true);
+  v.scrollTop = contentY * s - ay;
+  if (!pdfLockX()) v.scrollLeft = contentX * s - ax;
+  renderVisiblePdf();
+}
+
+/* Re-render the pages around the reading position (used after zoom commits
+   and while reading to sharpen anything still showing a stretched canvas). */
+function renderVisiblePdf(extra) {
+  const st = pdfState; if (!st) return;
+  const pad = extra == null ? 2 : extra;
+  const from = Math.max(1, st.curPage - pad), to = Math.min(st.doc.numPages, st.curPage + pad + 1);
+  for (let i = from; i <= to; i++) renderPdfPage(i, true);
+}
+
+$("#backBtn").addEventListener("click", () => {
+  if (pdfState) {
+    pdfState.observer.disconnect();
+    if (pdfState.capture) pdfState.capture.remove();
+    pdfState = null;
+  }
+  $("#hlBar").hidden = true;
+  $("#markerBtn").classList.remove("active");
+  if (rendition) { rendition.destroy(); rendition = null; }
+  book = null; currentBookId = null;
+  viewerClass(false);
+  $("#reader").classList.remove("immersive");
+  $("#reader").hidden = true;
+  $("#settingsSheet").hidden = true;
+  $("#library").hidden = false;
+  renderLibrary();
+});
+
+$("#settingsBtn").addEventListener("click", () => {
+  const sheet = $("#settingsSheet");
+  sheet.hidden = !sheet.hidden;
+});
+
+/* Swipe the settings sheet down to dismiss it. */
+(() => {
+  const sheet = $("#settingsSheet");
+  let startY = null;
+  sheet.addEventListener("touchstart", (e) => {
+    if (e.target.closest("button")) { startY = null; return; }
+    startY = e.touches[0].clientY;
+    sheet.classList.add("dragging");
+  }, { passive: true });
+  sheet.addEventListener("touchmove", (e) => {
+    if (startY == null) return;
+    const dy = Math.max(0, e.touches[0].clientY - startY);
+    sheet.style.transform = `translateY(${dy}px)`;
+  }, { passive: true });
+  const finish = (clientY) => {
+    if (startY == null) return;
+    const dy = clientY - startY;
+    startY = null;
+    sheet.classList.remove("dragging");
+    sheet.style.transform = "";
+    if (dy > 120) sheet.hidden = true; // flicked far enough down → close
+  };
+  sheet.addEventListener("touchend", (e) => finish(e.changedTouches[0].clientY), { passive: true });
+  sheet.addEventListener("touchcancel", () => finish(startY ?? 0), { passive: true });
+})();
+$("#settingsSheet").addEventListener("click", (e) => {
+  if (e.target === $("#settingsSheet")) $("#settingsSheet").hidden = true;
+});
+
+/* ===== Boot ===== */
+$("#ver").textContent = APP_VERSION;
+loadSettings().then(renderLibrary).catch((e) => {
+  $("#bookList").innerHTML = `<div class="empty">تعذر تحميل المكتبة<br/>${esc(String(e.message || e))}</div>`;
+});

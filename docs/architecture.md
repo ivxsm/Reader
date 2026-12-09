@@ -1,0 +1,97 @@
+# Architecture
+
+The app is a static site. `public/app.js` is a single script (no modules, no
+build) organised in sections; this document explains the parts that are not
+obvious.
+
+## Storage (IndexedDB)
+
+Database `aura-reader` (version 1) with three object stores:
+
+| Store | Key | Shape |
+|---|---|---|
+| `books` | `id` | `{ id, title, size, blob, addedAt }` — the file itself |
+| `progress` | `bookId` | `{ bookId, cfi, percent, updatedAt }` — `cfi` is an EPUB CFI or `page:N` for PDFs |
+| `highlights` | `id` (+ index `by_book`) | `{ id, bookId, page, rect, color, createdAt }` |
+
+`rect` is normalised to the page: `{x, y, w, h}` in 0..1, so highlights survive
+zoom, re-renders and rotation. Settings live in `localStorage.readerSettings`.
+
+`LocalStore` is the only storage implementation (`list`, `blob`, `add`,
+`remove`, `getProgress`, `saveProgress`). Adding another backend means
+implementing that interface — nothing else in the reader knows where bytes come
+from.
+
+## EPUB reader
+
+epub.js renders each section into an iframe. Consequences:
+
+- Touch events do not bubble out of the iframe, so gesture handlers are attached
+  to the iframe document on every `rendered` event.
+- In paginated mode the iframe is wider than the viewport (the next column is
+  pre-laid-out), so `clientX` must be mapped through
+  `frameElement.getBoundingClientRect()` before testing tap zones.
+- Direction comes from the spine's `page-progression-direction`; when absent,
+  Arabic books default to RTL so tap zones and page order are right.
+
+### Repairing converter-broken Arabic
+
+Some PDF→EPUB converters write Arabic as **presentation forms in visual order**
+(`ﺮﻋﺎﺸﻟا` instead of `الشاعر`). No font can join that. Before handing the file to
+epub.js, `normalizeEpub()` unzips it, walks every text node and:
+
+1. repairs ligatures whose NFKC decomposition loses the lam (U+FC5E–FC63) or
+   adds a space (vowel forms),
+2. reverses runs back to logical order, keeping LTR runs (Latin, digits) intact
+   and reversing by grapheme so diacritics stay attached,
+3. applies NFKC to turn presentation forms into base letters,
+4. fixes the transposed definite article (`امل` → `الم`) inside words that
+   contained presentation forms.
+
+Files that do not contain presentation forms are returned untouched.
+
+## PDF reader
+
+pdf.js renders pages to canvases inside `.pdf-page` wrappers stacked in a
+scrolling `#viewer`.
+
+- **Lazy rendering**: an `IntersectionObserver` (1500px margin) renders pages
+  near the viewport; canvases further than ~10 pages away are dropped to bound
+  memory.
+- **Stable geometry**: every wrapper has an explicit width/height derived from
+  the page's aspect ratio (`ratios[]`, computed progressively in the background).
+  That stops layout shifts while scrolling, and `setWrapSize()` compensates
+  `scrollTop` when a page *above* the viewport changes size.
+- **Zoom** is a float (0.7–3.0) applied to page width. Pinch previews with a CSS
+  `transform` on the page container; on release `commitZoom()` rewrites the
+  wrapper sizes, re-anchors scroll so the content under the fingers stays put,
+  and marks visible canvases for re-render (they stretch immediately, then
+  sharpen page by page — no blank pause).
+- **Horizontal lock** removes the horizontal scroll range entirely: the wrapper
+  is offset with a negative margin equal to the saved `scrollLeft`, and
+  `overflow-x: hidden` plus `touch-action: pan-y` prevent any sideways panning.
+  Unlocking restores geometry first, then the saved position.
+
+## Gestures (PDF)
+
+`#viewer` is split into three zones: left 37.5% (forward), middle 25%, right
+37.5%. A touch counts as a tap only if it moved ≤12px and lasted ≤350ms —
+anything else is a native scroll and is ignored. Single tap on a side scrolls
+~85% of the viewport (`pdfStep`, adjustable); double tap on a side jumps a page;
+middle tap toggles immersive mode. While the marker overlay is active
+(`.hl-capture`, `touch-action: none`) all of that is bypassed and touches draw.
+
+## Highlights
+
+Each page wrapper contains a `.hl-layer` above the canvas. `renderPdfPage()`
+always re-appends that layer after replacing the canvas, so highlights survive
+zoom re-renders. Drawing normalises coordinates against the page's bounding box,
+writes to IndexedDB, and pushes onto an in-session undo stack (`add` and
+`delete` actions both undoable).
+
+## Service worker
+
+`sw.js` precaches the shell (versioned URLs) and serves cache-first with a
+network fallback, refreshing entries in the background. Bump `CACHE`, the
+`SHELL` list, the offline fallback path, the `?v=` query strings in
+`index.html`, and `APP_VERSION` together.

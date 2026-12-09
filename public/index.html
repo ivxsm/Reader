@@ -1,0 +1,113 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no"/>
+<title>Aura Reader</title>
+<link rel="stylesheet" href="style.css?v=25"/>
+<link rel="preconnect" href="https://fonts.googleapis.com"/>
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
+<link href="https://fonts.googleapis.com/css2?family=Amiri:ital,wght@0,400;0,700;1,400&family=Noto+Naskh+Arabic:wght@400;500;700&family=Tajawal:wght@400;500;700&family=Reem+Kufi:wght@400;700&display=swap" rel="stylesheet"/>
+<script src="vendor/jszip.min.js"></script>
+<script src="vendor/epub.min.js"></script>
+<script src="vendor/pdf.min.js"></script>
+</head>
+<body>
+
+<!-- ===== Library ===== -->
+<div id="library">
+  <header class="bar">
+    <h1>مكتبتي</h1>
+    <button id="uploadBtn" class="primary">＋ إضافة كتاب</button>
+    <input id="fileInput" type="file" accept=".epub,.pdf,application/epub+zip,application/pdf" multiple hidden/>
+  </header>
+  <main id="bookList" class="books"></main>
+</div>
+
+<!-- ===== Reader ===== -->
+<div id="reader" hidden>
+  <header class="bar reader-bar">
+    <button id="backBtn" class="icon">→</button>
+    <span id="bookTitle" class="book-title"></span>
+  </header>
+  <div id="viewer"></div>
+  <footer class="bar reader-footer">
+    <button id="settingsBtn" class="footer-btn" aria-label="الإعدادات">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+    </button>
+    <span id="percent">0%</span>
+    <button id="lockBtn" class="footer-btn" hidden>🔓</button>
+    <button id="markerBtn" class="footer-btn" hidden>🖍</button>
+    <span id="ver" class="ver"></span>
+  </footer>
+
+  <div id="hlBar" class="hl-bar" hidden>
+    <button class="hl-dot" data-color="yellow"></button>
+    <button class="hl-dot" data-color="green"></button>
+    <button class="hl-dot" data-color="pink"></button>
+    <button class="hl-dot" data-color="blue"></button>
+    <button id="hlUndo" class="hl-undo" disabled>↩︎ تراجع</button>
+    <button id="hlDone">تم</button>
+  </div>
+
+  <div id="settingsSheet" class="sheet" hidden>
+    <div class="sheet-handle"></div>
+
+    <div class="row" id="rowSize">
+      <span class="label">حجم الخط</span>
+      <div class="stepper">
+        <button data-step="size" data-dir="-1">−</button>
+        <span id="fontSizeVal">20</span>
+        <button data-step="size" data-dir="1">＋</button>
+      </div>
+    </div>
+
+    <div class="row" id="rowLine">
+      <span class="label">تباعد الأسطر</span>
+      <div class="stepper">
+        <button data-step="line" data-dir="-1">−</button>
+        <span id="lineHeightVal">1.8</span>
+        <button data-step="line" data-dir="1">＋</button>
+      </div>
+    </div>
+
+    <div class="row" id="rowFont">
+      <span class="label">الخط</span>
+      <div class="chips" id="fontChips">
+        <button data-font="amiri" style="font-family:'Amiri',serif">أميري</button>
+        <button data-font="naskh" style="font-family:'Noto Naskh Arabic',serif">نسخ</button>
+        <button data-font="tajawal" style="font-family:'Tajawal',sans-serif">تجوّل</button>
+        <button data-font="kufi" style="font-family:'Reem Kufi',sans-serif">كوفي</button>
+        <button data-font="system" style="font-family:-apple-system,sans-serif">النظام</button>
+      </div>
+    </div>
+
+    <div class="row" id="rowStep" hidden>
+      <span class="label">مقدار النزول باللمس</span>
+      <div class="stepper">
+        <button data-step="pstep" data-dir="-1">−</button>
+        <span id="stepVal">85%</span>
+        <button data-step="pstep" data-dir="1">＋</button>
+      </div>
+    </div>
+
+    <div class="row">
+      <span class="label">المظهر</span>
+      <div class="chips" id="themeChips">
+        <button data-theme="light">فاتح</button>
+        <button data-theme="sepia">ورقي</button>
+        <button data-theme="dark">داكن</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- Bump ?v on every deploy of changed assets: app.js is cached ~4h by the CDN -->
+<script src="app.js?v=25"></script>
+<script>
+  if ("serviceWorker" in navigator) {
+    navigator.serviceWorker.register("sw.js").catch(() => {});
+  }
+</script>
+</body>
+</html>

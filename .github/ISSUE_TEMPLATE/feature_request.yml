@@ -1,0 +1,23 @@
+name: Feature request
+description: Suggest an improvement for reading EPUBs or PDFs
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem are you trying to solve?
+      description: Describe the reading situation, not only the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea
+  - type: checkboxes
+    id: constraints
+    attributes:
+      label: Project constraints
+      description: This project is on-device only.
+      options:
+        - label: This feature works without a server and keeps data on the device
+          required: true

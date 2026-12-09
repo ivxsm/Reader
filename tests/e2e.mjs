@@ -1,0 +1,138 @@
+/* End-to-end smoke tests: a real browser drives the reader through the
+   things that break most often (EPUB text, PDF canvas, gestures, markers).
+   Run with: npm test */
+import puppeteer from "puppeteer";
+import { serve } from "./serve.mjs";
+import { ensureFixtures, EPUB_PATH, PDF_PATH } from "./fixtures.mjs";
+
+let passed = 0, failed = 0;
+const check = (name, ok, extra = "") => {
+  if (ok) { passed++; console.log(`  ✓ ${name}`); }
+  else { failed++; console.log(`  ✗ ${name} ${extra}`); }
+};
+
+await ensureFixtures();
+const { server, port } = await serve(0);
+const browser = await puppeteer.launch({
+  headless: "new",
+  args: process.env.CI ? ["--no-sandbox", "--disable-dev-shm-usage"] : [],
+});
+const page = await browser.newPage();
+await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
+const errors = [];
+page.on("pageerror", (e) => errors.push(e.message));
+page.on("console", (m) => {
+  if (m.type() !== "error") return;
+  // benign: the epub iframe opts out of the unload permission, and the
+  // browser probes /favicon.ico which this static site does not ship
+  if (/404|Permissions policy/.test(m.text())) return;
+  errors.push(m.text());
+});
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+const cdp = await page.createCDPSession();
+const framesText = async () => {
+  let best = "";
+  for (const f of page.frames()) {
+    if (f === page.mainFrame()) continue;
+    try { const t = await f.evaluate(() => document.body.innerText); if (t.length > best.length) best = t; } catch {}
+  }
+  return best;
+};
+const drag = async (x0, y0, x1, y1) => {
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: x0, y: y0 }] });
+  for (let k = 1; k <= 4; k++) {
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: x0 + (x1 - x0) * k / 4, y: y0 + (y1 - y0) * k / 4 }] });
+  }
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await sleep(400);
+};
+
+try {
+  await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: "networkidle2" });
+  await page.waitForSelector("#bookList", { timeout: 15000 });
+
+  console.log("library");
+  check("app boots with an empty local library", await page.evaluate(() => !!document.querySelector("#bookList .empty")));
+  check("version badge rendered", /\d/.test(await page.$eval("#ver", (e) => e.textContent)));
+
+  console.log("epub");
+  await (await page.$("#fileInput")).uploadFile(EPUB_PATH);
+  await page.waitForSelector(".book", { timeout: 15000 });
+  check("added epub appears in the library", (await page.$$eval(".book .title", (e) => e.map((x) => x.textContent))).length === 1);
+  await page.click(".book .meta");
+  await page.waitForSelector("#viewer iframe", { timeout: 25000 });
+  await sleep(3500);
+  const text = await framesText();
+  check("epub text renders (Arabic)", text.includes("الفصل") && text.length > 500, `len=${text.length}`);
+  await page.evaluate(() => document.querySelector("#backBtn").click());
+  await sleep(600);
+
+  console.log("pdf");
+  await (await page.$("#fileInput")).uploadFile(PDF_PATH);
+  await page.waitForSelector(".book", { timeout: 20000 });
+  const titles = await page.$$eval(".book .title", (e) => e.map((x) => x.textContent));
+  await page.$$eval(".book .meta", (els, i) => els[i].click(), titles.findIndex((t) => t.includes("sample")));
+  await page.waitForSelector(".pdf-page canvas", { timeout: 30000 });
+  await sleep(1200);
+  check("pdf pages are laid out", (await page.$$eval(".pdf-page", (e) => e.length)) === 20);
+  check("pdf pages render to canvas", (await page.$$eval(".pdf-page canvas", (e) => e.length)) > 0);
+
+  console.log("gestures");
+  const top0 = await page.evaluate(() => document.querySelector("#viewer").scrollTop);
+  await page.touchscreen.touchStart(80, 400);
+  await page.touchscreen.touchEnd();
+  await sleep(900);
+  const top1 = await page.evaluate(() => document.querySelector("#viewer").scrollTop);
+  check("tap on the side advances a reading step", top1 - top0 > 300, `delta=${Math.round(top1 - top0)}`);
+
+  await page.touchscreen.touchStart(195, 400);
+  await page.touchscreen.touchEnd();
+  await sleep(400);
+  check("middle tap toggles immersive mode", await page.evaluate(() => document.querySelector("#reader").classList.contains("immersive")));
+  await page.touchscreen.touchStart(195, 400);
+  await page.touchscreen.touchEnd();
+  await sleep(300);
+
+  const w0 = await page.evaluate(() => Math.round(document.querySelector(".pdf-page").getBoundingClientRect().width));
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 120, y: 420 }, { x: 270, y: 420 }] });
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: 80, y: 420 }, { x: 310, y: 420 }] });
+  await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+  await sleep(2000);
+  const w1 = await page.evaluate(() => Math.round(document.querySelector(".pdf-page").getBoundingClientRect().width));
+  check("pinch zooms the page", w1 > w0 + 20, `${w0} -> ${w1}`);
+
+  console.log("horizontal lock");
+  await page.click("#lockBtn");
+  await sleep(300);
+  const lockedX = await page.evaluate(() => Math.round(document.querySelector("#viewer").scrollLeft));
+  await drag(300, 500, 100, 520);
+  const driftX = await page.evaluate(() => Math.round(document.querySelector("#viewer").scrollLeft));
+  check("locked view does not drift sideways", driftX === lockedX, `${lockedX} -> ${driftX}`);
+  await page.click("#lockBtn");
+  await sleep(300);
+
+  console.log("markers");
+  await page.click("#markerBtn");
+  await sleep(300);
+  await drag(80, 300, 320, 330);
+  check("drawing creates a highlight", (await page.$$eval(".hl-rect", (e) => e.length)) === 1);
+  await page.click("#hlUndo");
+  await sleep(400);
+  check("undo removes the last highlight", (await page.$$eval(".hl-rect", (e) => e.length)) === 0);
+
+  console.log("persistence");
+  await page.reload({ waitUntil: "networkidle2" });
+  await page.waitForSelector(".book", { timeout: 15000 });
+  check("books survive a reload (IndexedDB)", (await page.$$eval(".book", (e) => e.length)) === 2);
+
+  check("no uncaught page errors", errors.length === 0, errors.slice(0, 2).join(" | "));
+} catch (e) {
+  failed++;
+  console.error("  ✗ test run crashed:", e.message);
+} finally {
+  await browser.close();
+  server.close();
+}
+
+console.log(`\n${passed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);
