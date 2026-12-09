@@ -46,5 +46,5 @@ export function serve(port = 0) {
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const { port } = await serve(Number(process.env.PORT) || 5173);
-  console.log(`Aura Reader dev server: http://localhost:${port}`);
+  console.log(`Reader dev server: http://localhost:${port}`);
 }

@@ -1,6 +1,6 @@
 # Security policy
 
-Aura Reader is a client-side app: books, reading positions and highlights are
+Reader is a client-side app: books, reading positions and highlights are
 stored in the browser (IndexedDB / localStorage) and are never uploaded. There is
 no backend, no account and no telemetry.
 

@@ -1,6 +1,6 @@
 # Third-party notices
 
-Aura Reader bundles the following libraries in `public/vendor/` so the app can
+Reader bundles the following libraries in `public/vendor/` so the app can
 work offline. Their license headers are kept intact — do not strip them.
 
 | Library | Version | License | Project |

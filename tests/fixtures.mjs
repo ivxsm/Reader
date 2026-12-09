@@ -26,7 +26,7 @@ async function makeEpub() {
   <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
     <dc:title>كتاب تجريبي</dc:title>
     <dc:language>ar</dc:language>
-    <dc:identifier id="id">aura-fixture</dc:identifier>
+    <dc:identifier id="id">reader-fixture</dc:identifier>
   </metadata>
   <manifest>
     ${chapters.map((n) => `<item id="c${n}" href="chapter${n}.xhtml" media-type="application/xhtml+xml"/>`).join("\n    ")}
@@ -53,7 +53,7 @@ function makePdfBuffer(pages = 20) {
   objects.push(""); // 2 = pages, filled later
   objects.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"); // 3
   for (let i = 1; i <= pages; i++) {
-    const content = `BT /F1 24 Tf 60 700 Td (Aura Reader - test page ${i} of ${pages}) Tj ET`;
+    const content = `BT /F1 24 Tf 60 700 Td (Reader - test page ${i} of ${pages}) Tj ET`;
     objects.push(`<< /Length ${content.length} >>\nstream\n${content}\nendstream`);
     const contentObj = objects.length;
     objects.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 420 760] /Resources << /Font << /F1 3 0 R >> >> /Contents ${contentObj} 0 R >>`);

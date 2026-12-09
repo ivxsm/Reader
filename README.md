@@ -1,4 +1,4 @@
-# Books Reader
+# Reader
 
 An **offline-first Arabic EPUB & PDF reader** that runs entirely in the browser.
 Books, reading position, settings and highlights never leave the device — there
@@ -56,7 +56,7 @@ reading.
 
 | Data | Where |
 |---|---|
-| Books (the files) | IndexedDB `aura-reader` → `books` |
+| Books (the files) | IndexedDB `reader` → `books` |
 | Reading position | IndexedDB → `progress` |
 | Highlights | IndexedDB → `highlights` |
 | Font/size/theme settings | `localStorage` (`readerSettings`) |

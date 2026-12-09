@@ -1,6 +1,6 @@
 /* Reader settings + library, persisted in Convex via /api. */
 const $ = (s) => document.querySelector(s);
-const APP_VERSION = "v25";
+const APP_VERSION = "v26";
 
 const FONTS = {
   amiri: "'Amiri', serif",
@@ -22,7 +22,7 @@ let saveTimer = null;
 
 /* ===== Storage: on-device only (IndexedDB). Nothing is uploaded. ===== */
 
-const IDB_NAME = "aura-reader", IDB_VER = 1;
+const IDB_NAME = "reader", IDB_VER = 1;
 let idbPromise = null;
 function openDb() {
   if (!idbPromise) idbPromise = new Promise((resolve, reject) => {

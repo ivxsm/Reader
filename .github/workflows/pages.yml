@@ -9,22 +9,46 @@ permissions:
   contents: read
   pages: write
   id-token: write
+  actions: write # needed to clear stale page artifacts from earlier attempts
 
 concurrency:
   group: pages
   cancel-in-progress: true
 
 jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # A re-run of this workflow keeps the artifacts of the previous attempt,
+      # and actions/deploy-pages fails hard when two artifacts share the
+      # "github-pages" name. Drop the stale ones so every attempt has exactly one.
+      - name: Drop stale page artifacts
+        if: github.run_attempt > 1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ids=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts?per_page=100" \
+                  --jq '.artifacts[] | select(.name == "github-pages") | .id')
+          for id in $ids; do
+            echo "deleting stale artifact $id"
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
+          done
+        continue-on-error: true
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: public
+
   deploy:
+    needs: build
     runs-on: ubuntu-latest
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/configure-pages@v5
-      - uses: actions/upload-pages-artifact@v3
-        with:
-          path: public
       - id: deployment
         uses: actions/deploy-pages@v4

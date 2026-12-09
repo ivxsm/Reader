@@ -1,4 +1,4 @@
-# Contributing to Aura Reader
+# Contributing to Reader
 
 Thanks for helping! This is a small, deliberately dependency-free codebase: one
 HTML file, one JS file, one CSS file, and three vendored libraries.
@@ -7,7 +7,7 @@ HTML file, one JS file, one CSS file, and three vendored libraries.
 
 ```bash
 git clone <your fork>
-cd aura-reader
+cd Reader
 npm install          # test tooling only (puppeteer + jszip)
 npm run dev          # http://localhost:5173
 ```

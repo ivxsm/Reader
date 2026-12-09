@@ -1,12 +1,13 @@
 {
-  "name": "aura-reader",
+  "name": "reader",
   "version": "1.0.0",
   "description": "An offline-first Arabic reader for EPUB and PDF, with a fully local library, pinch-zoom, and marker highlights.",
   "type": "module",
   "license": "MIT",
+  "homepage": "https://ivxsm.github.io/Reader/",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/OWNER/aura-reader.git"
+    "url": "git+https://github.com/ivxsm/Reader.git"
   },
   "keywords": [
     "arabic",

@@ -6,7 +6,7 @@ obvious.
 
 ## Storage (IndexedDB)
 
-Database `aura-reader` (version 1) with three object stores:
+Database `reader` (version 1) with three object stores:
 
 | Store | Key | Shape |
 |---|---|---|
