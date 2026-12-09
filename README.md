@@ -1,4 +1,4 @@
-# Aura Reader
+# Books Reader
 
 An **offline-first Arabic EPUB & PDF reader** that runs entirely in the browser.
 Books, reading position, settings and highlights never leave the device — there
