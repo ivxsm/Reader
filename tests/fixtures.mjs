@@ -1,6 +1,8 @@
 /* Generates tiny synthetic test books (no copyrighted content):
-   - fixtures/sample.epub : 3 Arabic chapters, RTL spine
-   - fixtures/sample.pdf  : 20 pages of simple text
+   - fixtures/sample.epub       : 3 Arabic chapters, RTL spine
+   - fixtures/broken-spine.epub : same book with a dangling <itemref>, the way
+                                  converted/OCR'd epubs ship; must still open
+   - fixtures/sample.pdf        : 20 pages of simple text
    Run automatically by the e2e tests when the files are missing. */
 import JSZip from "jszip";
 import { mkdir, writeFile, stat } from "node:fs/promises";
@@ -9,11 +11,12 @@ import { join } from "node:path";
 
 const DIR = fileURLToPath(new URL("./fixtures", import.meta.url));
 export const EPUB_PATH = join(DIR, "sample.epub");
+export const BROKEN_EPUB_PATH = join(DIR, "broken-spine.epub");
 export const PDF_PATH = join(DIR, "sample.pdf");
 
 const ARABIC = "هذا نصٌّ تجريبيٌّ لفحص قارئ الكتب. يقرأ من اليمين إلى اليسار، ويُعرض بخطٍّ عربيٍّ واضح. ";
 
-async function makeEpub() {
+async function makeEpub({ danglingSpine = false } = {}) {
   const zip = new JSZip();
   zip.file("mimetype", "application/epub+zip", { compression: "STORE" });
   zip.file("META-INF/container.xml", `<?xml version="1.0"?>
@@ -32,6 +35,7 @@ async function makeEpub() {
     ${chapters.map((n) => `<item id="c${n}" href="chapter${n}.xhtml" media-type="application/xhtml+xml"/>`).join("\n    ")}
   </manifest>
   <spine page-progression-direction="rtl">
+    ${danglingSpine ? '<itemref idref="missing-cover"/>' : ""}
     ${chapters.map((n) => `<itemref idref="c${n}"/>`).join("\n    ")}
   </spine>
 </package>`);
@@ -42,7 +46,7 @@ async function makeEpub() {
 <head><title>الفصل ${n}</title></head>
 <body>${body}</body></html>`);
   }
-  await writeFile(EPUB_PATH, await zip.generateAsync({ type: "nodebuffer", mimeType: "application/epub+zip" }));
+  return zip.generateAsync({ type: "nodebuffer", mimeType: "application/epub+zip" });
 }
 
 /* Minimal hand-written PDF (uncompressed, Helvetica) with 20 pages. */
@@ -77,11 +81,12 @@ function makePdfBuffer(pages = 20) {
 export async function ensureFixtures() {
   await mkdir(DIR, { recursive: true });
   const has = async (p) => !!(await stat(p).catch(() => null));
-  if (!(await has(EPUB_PATH))) await makeEpub();
+  if (!(await has(EPUB_PATH))) await writeFile(EPUB_PATH, await makeEpub());
+  if (!(await has(BROKEN_EPUB_PATH))) await writeFile(BROKEN_EPUB_PATH, await makeEpub({ danglingSpine: true }));
   if (!(await has(PDF_PATH))) await writeFile(PDF_PATH, makePdfBuffer());
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   await ensureFixtures();
-  console.log("fixtures ready:", EPUB_PATH, PDF_PATH);
+  console.log("fixtures ready:", EPUB_PATH, BROKEN_EPUB_PATH, PDF_PATH);
 }

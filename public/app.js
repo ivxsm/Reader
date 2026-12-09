@@ -1,6 +1,6 @@
 /* Reader settings + library, persisted in Convex via /api. */
 const $ = (s) => document.querySelector(s);
-const APP_VERSION = "v26";
+const APP_VERSION = "v27";
 
 const FONTS = {
   amiri: "'Amiri', serif",
@@ -253,12 +253,45 @@ function fixVisualOrder(s) {
     .join("");
 }
 
+/* Plenty of real-world epubs list spine entries that have no matching
+   manifest item (converted/OCR'd files especially). epub.js builds a spine
+   section for the dangling idref anyway and then throws on the undefined
+   href, which kills the whole render. Drop those itemrefs before opening. */
+async function repairOpf(zip) {
+  let opfPath = null;
+  const container = zip.file("META-INF/container.xml");
+  if (container) {
+    const xml = await container.async("string");
+    const m = /full-path\s*=\s*"([^"]+)"/i.exec(xml);
+    if (m) opfPath = m[1].replace(/^\.\//, "");
+  }
+  if (!opfPath || !zip.file(opfPath)) {
+    opfPath = Object.keys(zip.files).find((n) => /\.opf$/i.test(n) && !zip.files[n].dir);
+  }
+  if (!opfPath || !zip.file(opfPath)) return false;
+
+  const text = await zip.file(opfPath).async("string");
+  const doc = new DOMParser().parseFromString(text, "application/xml");
+  if (doc.getElementsByTagName("parsererror").length) return false;
+
+  const byName = (name) => Array.from(doc.getElementsByTagName("*")).filter((el) => el.localName === name);
+  const ids = new Set(byName("item").map((el) => el.getAttribute("id")).filter(Boolean));
+  let dropped = 0;
+  for (const ref of byName("itemref")) {
+    const idref = ref.getAttribute("idref");
+    if (!idref || !ids.has(idref)) { ref.parentNode.removeChild(ref); dropped++; }
+  }
+  if (!dropped) return false;
+  zip.file(opfPath, new XMLSerializer().serializeToString(doc));
+  return true;
+}
+
 /* Rewrite every text node of every XHTML file in the epub if needed.
    Returns the original buffer untouched when nothing looks broken. */
 async function normalizeEpub(buf) {
   if (typeof JSZip === "undefined") return buf;
   const zip = await JSZip.loadAsync(buf);
-  let changed = false;
+  let changed = await repairOpf(zip);
   const names = Object.keys(zip.files).filter((n) => /\.(xhtml|html|htm)$/i.test(n));
   for (const name of names) {
     const file = zip.file(name);
@@ -416,8 +449,20 @@ async function openBook(id) {
     return;
   }
   try { buf = await normalizeEpub(buf); } catch (e) { /* keep the original file */ }
-  book = ePub(buf);
-  try { await book.opened; } catch (e) { /* metadata may be missing; fall back to LTR */ }
+
+  // A broken package (missing manifest items, damaged OPF, DRM) rejects
+  // book.opened; without this guard the reader stayed blank with no message.
+  try {
+    book = ePub(buf);
+    await book.opened;
+  } catch (e) {
+    $("#viewer").innerHTML = `<div class="loading error">تعذر فتح كتاب EPUB — الملف تالف أو محمي<br/>${esc(String(e.message || e))}</div>`;
+    return;
+  }
+  if (!book.spine || !book.spine.length) {
+    $("#viewer").innerHTML = `<div class="loading error">لا توجد صفحات قابلة للعرض في هذا الملف</div>`;
+    return;
+  }
   const meta = (book.package && book.package.metadata) || {};
   const rtl = meta.direction === "rtl" || String(meta.language || "").toLowerCase().startsWith("ar");
   rendition = book.renderTo("viewer", {
@@ -481,6 +526,19 @@ async function openBook(id) {
     // A stale/invalid CFI must never block rendering — fall back to page 1.
     try { await rendition.display(); }
     catch (e2) { $("#viewer").innerHTML = `<div class="loading error">تعذر عرض الكتاب: ${esc(String(e2.message || e2))}</div>`; }
+  }
+
+  // Many epubs start with an empty nav page or a blank cover wrapper, which
+  // reads as "the book did not open". Step past leading sections that hold
+  // neither text nor media, so the first thing shown is real content.
+  const showsContent = () => rendition.getContents().some((c) => {
+    const body = c.document && c.document.body;
+    if (!body) return false;
+    return !!body.textContent.trim() || !!body.querySelector("img, image, svg, video, audio, canvas");
+  });
+  for (let i = 0; i < 3 && !showsContent(); i++) {
+    if (rendition.location && rendition.location.start.index >= book.spine.length - 1) break;
+    await rendition.next().catch(() => {});
   }
 
   rendition.on("relocated", (loc) => {

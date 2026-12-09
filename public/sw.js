@@ -1,10 +1,10 @@
 /* Offline shell cache: the app (html/js/css/vendor) works with no network.
    Books, progress and highlights live in IndexedDB, never here. */
-const CACHE = "reader-shell-v26";
+const CACHE = "reader-shell-v27";
 const SHELL = [
-  "./index.html?v=26",
-  "./app.js?v=26",
-  "./style.css?v=26",
+  "./index.html?v=27",
+  "./app.js?v=27",
+  "./style.css?v=27",
   "./vendor/jszip.min.js",
   "./vendor/epub.min.js",
   "./vendor/pdf.min.js",
@@ -30,7 +30,7 @@ self.addEventListener("fetch", (e) => {
       const net = fetch(e.request).then((res) => {
         if (res.ok) caches.open(CACHE).then((c) => c.put(e.request, res.clone()));
         return res;
-      }).catch(() => hit || caches.match("./index.html?v=26"));
+      }).catch(() => hit || caches.match("./index.html?v=27"));
       return hit || net;
     })
   );

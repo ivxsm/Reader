@@ -3,7 +3,7 @@
    Run with: npm test */
 import puppeteer from "puppeteer";
 import { serve } from "./serve.mjs";
-import { ensureFixtures, EPUB_PATH, PDF_PATH } from "./fixtures.mjs";
+import { ensureFixtures, EPUB_PATH, BROKEN_EPUB_PATH, PDF_PATH } from "./fixtures.mjs";
 
 let passed = 0, failed = 0;
 const check = (name, ok, extra = "") => {
@@ -67,6 +67,25 @@ try {
   await page.evaluate(() => document.querySelector("#backBtn").click());
   await sleep(600);
 
+  console.log("epub with a dangling spine itemref");
+  await (await page.$("#fileInput")).uploadFile(BROKEN_EPUB_PATH);
+  await page.waitForFunction(() => document.querySelectorAll(".book").length >= 2, { timeout: 15000 });
+  await page.evaluate(() => {
+    const card = [...document.querySelectorAll(".book")]
+      .find((el) => el.querySelector(".title").textContent.includes("broken-spine"));
+    card.querySelector(".meta").click();
+  });
+  await sleep(3500);
+  const brokenText = await framesText();
+  const brokenMsg = await page.evaluate(() => {
+    const e = document.querySelector("#viewer .loading.error");
+    return e ? e.textContent.trim() : "";
+  });
+  check("epub with a dangling spine itemref still renders",
+    brokenText.includes("الفصل") && !brokenMsg, `len=${brokenText.length} msg=${brokenMsg.slice(0, 40)}`);
+  await page.evaluate(() => document.querySelector("#backBtn").click());
+  await sleep(600);
+
   console.log("pdf");
   await (await page.$("#fileInput")).uploadFile(PDF_PATH);
   await page.waitForSelector(".book", { timeout: 20000 });
@@ -123,7 +142,7 @@ try {
   console.log("persistence");
   await page.reload({ waitUntil: "networkidle2" });
   await page.waitForSelector(".book", { timeout: 15000 });
-  check("books survive a reload (IndexedDB)", (await page.$$eval(".book", (e) => e.length)) === 2);
+  check("books survive a reload (IndexedDB)", (await page.$$eval(".book", (e) => e.length)) === 3);
 
   check("no uncaught page errors", errors.length === 0, errors.slice(0, 2).join(" | "));
 } catch (e) {
