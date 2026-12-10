@@ -174,6 +174,11 @@ try {
   await sleep(1200);
   check("pdf pages are laid out", (await page.$$eval(".pdf-page", (e) => e.length)) === 20);
   check("pdf pages render to canvas", (await page.$$eval(".pdf-page canvas", (e) => e.length)) > 0);
+  // Step-1 pipeline: after settling on page 1 the next pages are already
+  // rendered (full ahead, low further ahead), not blank placeholders.
+  await sleep(2500);
+  const ahead = await page.$$eval(".pdf-page canvas", (els) => els.slice(0, 6).map((c) => c.width));
+  check("pdf renders pages ahead of the reading position", ahead.slice(0, 4).every((w) => w > 0), JSON.stringify(ahead));
 
   console.log("gestures");
   const top0 = await page.evaluate(() => document.querySelector("#viewer").scrollTop);
@@ -287,6 +292,27 @@ try {
   await sleep(250);
   const lh2 = await pLineHeight();
   check("line-height − decreases spacing", lh2 < lh1 - 0.5, `${lh1}px -> ${lh2}px`);
+  // EPUB tap step: a visible settings stepper controls how far a side tap
+  // scrolls (default 50% of the viewport), instead of a full-page turn.
+  const stepVal0 = await page.$eval("#epubStepVal", (e) => parseInt(e.textContent, 10));
+  await page.evaluate(() => document.querySelector('[data-step="epubstep"][data-dir="1"]').click());
+  await sleep(200);
+  const stepVal1 = await page.$eval("#epubStepVal", (e) => parseInt(e.textContent, 10));
+  check("epub tap step setting is visible and adjustable", stepVal1 === stepVal0 + 5, `${stepVal0}% -> ${stepVal1}%`);
+  await page.evaluate(() => document.querySelector('[data-step="epubstep"][data-dir="-1"]').click());
+  await sleep(200);
+  await page.evaluate(() => {
+    document.querySelector("#settingsBtn").click();
+    const b = document.querySelector("#viewer .epub-container");
+    if (b) b.scrollTop = 0;
+  });
+  await sleep(400);
+  const tapTop0 = await page.$eval("#viewer .epub-container", (e) => e.scrollTop);
+  const tapH = await page.$eval("#viewer .epub-container", (e) => e.clientHeight);
+  await page.touchscreen.tap(40, 400);
+  await sleep(900);
+  const tapTop1 = await page.$eval("#viewer .epub-container", (e) => e.scrollTop);
+  check("epub left tap scrolls by the step (not a full page)", tapTop1 > tapTop0 + 20 && tapTop1 - tapTop0 < tapH * 0.8, `${Math.round(tapTop0)} -> ${Math.round(tapTop1)} of ${tapH}px`);
   await page.evaluate(() => document.querySelector("#backBtn").click());
   await sleep(600);
 

@@ -40,7 +40,10 @@ toward them and far ones are trimmed). Consequences:
   gesture, scrolling the container in strict 1:1 finger tracking with no
   momentum (the page stops where the finger lifts); taps have a
   moved-flag/slop test plus a compatibility-mouse fallback for cancelled
-  touchends. Reading mode disables text selection in chapters (iOS callout
+  touchends. Side taps scroll by the EPUB tap step (settings sheet,
+  10–100% of the viewport height, default 50%) with a short eased
+  animation that any new touch cancels; horizontal swipes still turn
+  pages. Reading mode disables text selection in chapters (iOS callout
   guard); marker mode re-enables it. Horizontal swipes and pinch are handled
   in code.
 - The iframe is scaled by pinch zoom, so `clientX` must be mapped through
@@ -76,13 +79,28 @@ Files that do not contain presentation forms are returned untouched.
 pdf.js renders pages to canvases inside `.pdf-page` wrappers stacked in a
 scrolling `#viewer`.
 
-- **Lazy rendering**: an `IntersectionObserver` (500px margin) queues pages
-  near the viewport through a 2-wide render queue (nearest first, stale
-  entries skipped). Render tasks are cancellable and generation-guarded, so
-  a zoom commit or close discards superseded rasters instead of installing
-  them. Canvases are capped at iOS limits (4096px side, 16.7M pixels) and
-  retained pages share a ~40M-pixel budget around the current page; eviction
-  zeroes backing stores and never destroys the highlight layer.
+- **Tiered priority pipeline**: an `IntersectionObserver` (2500px margin)
+  prefetches a wide window at low quality, and a settle-time pass
+  (`pumpAhead`, 150ms debounce) queues visible pages at full sharpness,
+  the next 3 pages in the reading direction at full, then low-res pages
+  further ahead and a few behind; an idle pass (500ms no touch, queue
+  drained) extends full coverage to +5 and low to ±12. Rendering runs 2
+  wide through one queue with dedupe/promotion (a queued low job is
+  upgraded in place by a full request; a queued full job is never
+  downgraded); stale or out-of-window jobs drop at dequeue. Renders are
+  cancellable and generation-guarded, so a zoom commit or close discards
+  superseded rasters instead of installing them. Each wrap owns a
+  permanent canvas under its highlight layer; renders paint into a
+  throwaway canvas and blit in, so installs never churn the DOM. Scroll
+  velocity is tracked per frame: above ~1.5 viewports/s the reader is
+  "flinging" — only fast 0.35× low renders are queued (full renders cap
+  at 1 concurrent) so a readable page lands immediately wherever the
+  scroll stops, and the settle pass sharpens it after. Canvases are
+  capped at iOS limits (4096px side, 16.7M pixels, 64M-byte area via
+  `canvasMaxAreaInBytes`) and retained pages share a ~40M-pixel budget
+  with directional retention (full: cur−2..cur+5 moving down, mirrored
+  moving up; low: ±12; visible always kept); eviction zeroes backing
+  stores and never destroys the highlight layer.
 - **Stable geometry**: every wrapper has an explicit width/height derived from
   the page's aspect ratio (`ratios[]`). Ratios are measured during real
   renders only — there is no background sweep over every page. Page offsets

@@ -7,9 +7,9 @@
 <!-- Single asset version source: app.js, lazy vendor scripts, and the
      service worker registration all derive their ?v= from this value.
      The stylesheet/script tags below repeat it as a literal; keep them in sync when bumping. -->
-<script>window.__READER_V__ = "33";</script>
+<script>window.__READER_V__ = "34";</script>
 <link rel="icon" href="data:,"/>
-<link rel="stylesheet" href="style.css?v=33"/>
+<link rel="stylesheet" href="style.css?v=34"/>
 <link rel="preconnect" href="https://fonts.googleapis.com"/>
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
 <link href="https://fonts.googleapis.com/css2?family=Amiri:ital,wght@0,400;0,700;1,400&family=Noto+Naskh+Arabic:wght@400;500;700&family=Tajawal:wght@400;500;700&family=Reem+Kufi:wght@400;700&display=swap" rel="stylesheet"/>
@@ -75,6 +75,15 @@
       </div>
     </div>
 
+    <div class="row" id="rowEpubStep">
+      <span class="label">خطوة تمرير EPUB باللمس</span>
+      <div class="stepper">
+        <button data-step="epubstep" data-dir="-1">−</button>
+        <span id="epubStepVal">50%</span>
+        <button data-step="epubstep" data-dir="1">＋</button>
+      </div>
+    </div>
+
     <div class="row" id="rowFont">
       <span class="label">الخط</span>
       <div class="chips" id="fontChips">
@@ -112,7 +121,7 @@
 </div>
 
 <!-- Keep ?v in sync with window.__READER_V__ above: app.js is cached ~4h by the CDN -->
-<script src="app.js?v=33"></script>
+<script src="app.js?v=34"></script>
 <script>
   if ("serviceWorker" in navigator) {
     var hadController = !!navigator.serviceWorker.controller;
@@ -122,7 +131,7 @@
         location.reload();
       }
     });
-    navigator.serviceWorker.register("sw.js?v=" + (window.__READER_V__ || "33")).then(function (reg) {
+    navigator.serviceWorker.register("sw.js?v=" + (window.__READER_V__ || "34")).then(function (reg) {
       reg.addEventListener("updatefound", function () { console.log("[sw] update found"); });
     }).catch(function (err) {
       console.error("[sw] registration failed", err);
