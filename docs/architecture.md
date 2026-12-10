@@ -88,9 +88,16 @@ scrolling `#viewer`.
   `scrollTop` when a page *above* the viewport changes size.
 - **Zoom** is a float (0.7–3.0) applied to page width. Pinch previews with a CSS
   `transform` on the page container; on release `commitZoom()` rewrites the
-  wrapper sizes, re-anchors scroll so the content under the fingers stays put,
-  and marks visible canvases for re-render (they stretch immediately, then
-  sharpen page by page — no blank pause).
+  wrapper sizes and re-anchors scroll so the content under the fingers stays
+  put, then renders in two passes: a cheap raster of the visible pages at one
+  raster pixel per CSS pixel lands within a frame, and a deferred pass replaces
+  it with the full device-pixel version (`renderedScale` keeps the sharper
+  canvas, so zooming out never re-renders or flashes). Raster scale is capped
+  by `PDF_MAX_CANVAS_SIDE`/`PDF_MAX_CANVAS_PX` so iOS cannot drop a page.
+- **Theme tint** is baked into each page raster when it is painted (pdf.js
+  resets `ctx.filter` itself, so the finished page is blitted through a
+  filtered context). A CSS filter on multi-megapixel page canvases made iOS
+  re-composite them on every zoom and scroll frame.
 - **Horizontal lock** removes the horizontal scroll range entirely: the wrapper
   is offset with a negative margin equal to the saved `scrollLeft`, and
   `overflow-x: hidden` plus `touch-action: pan-y` prevent any sideways panning.
