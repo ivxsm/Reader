@@ -267,6 +267,26 @@ try {
   }
   const fs2 = await pFontSize();
   check("font-size − overrides the book's paragraph CSS", fs2 < fs1 - 4, `${fs1}px -> ${fs2}px`);
+  // Regression: the line-height stepper used to collapse the value to 0
+  // on the first click (misplaced parenthesis in the clamp), crushing
+  // every line together with no way back.
+  const pLineHeight = () => page.evaluate(() => {
+    const d = document.querySelector("#viewer iframe").contentDocument;
+    const p = d.querySelector("p");
+    return p ? parseFloat(d.defaultView.getComputedStyle(p).lineHeight) : NaN;
+  });
+  const lh0 = await pLineHeight();
+  await page.evaluate(() => document.querySelector('[data-step="line"][data-dir="1"]').click());
+  await sleep(250);
+  await page.evaluate(() => document.querySelector('[data-step="line"][data-dir="1"]').click());
+  await sleep(250);
+  const lhVal = await page.$eval("#lineHeightVal", (e) => parseFloat(e.textContent));
+  const lh1 = await pLineHeight();
+  check("line-height + increases spacing (never collapses to 0)", lhVal > 1.8 && lh1 > lh0 + 1, `${lh0}px val=${lhVal} -> ${lh1}px`);
+  await page.evaluate(() => document.querySelector('[data-step="line"][data-dir="-1"]').click());
+  await sleep(250);
+  const lh2 = await pLineHeight();
+  check("line-height − decreases spacing", lh2 < lh1 - 0.5, `${lh1}px -> ${lh2}px`);
   await page.evaluate(() => document.querySelector("#backBtn").click());
   await sleep(600);
 

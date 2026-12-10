@@ -37,7 +37,8 @@ toward them and far ones are trimmed). Consequences:
   started inside it to the parent container, so native scrolling silently
   does nothing on iPad. Chapters therefore use `touch-action: none` in
   reading mode (marker mode restores `pan-y`) and the drag handler owns the
-  gesture, scrolling the container 1:1 with momentum on release; taps have a
+  gesture, scrolling the container in strict 1:1 finger tracking with no
+  momentum (the page stops where the finger lifts); taps have a
   moved-flag/slop test plus a compatibility-mouse fallback for cancelled
   touchends. Reading mode disables text selection in chapters (iOS callout
   guard); marker mode re-enables it. Horizontal swipes and pinch are handled
@@ -72,21 +73,16 @@ Files that do not contain presentation forms are returned untouched.
 
 ## PDF reader
 
-MuPDF (WebAssembly) renders pages to canvases inside `.pdf-page` wrappers
-stacked in a scrolling `#viewer`. MuPDF replaced pdf.js because pdf.js
-decodes scanned-page JPEGs in pure JavaScript — the dominant cost on iPad
-for large scanned files — while MuPDF decodes natively in WASM.
+pdf.js renders pages to canvases inside `.pdf-page` wrappers stacked in a
+scrolling `#viewer`.
 
-- **Lazy rendering**: an `IntersectionObserver` (margin ≈ one page height,
-  so the next page renders while you read the current one) queues pages
-  one at a time (nearest first, stale entries skipped, a yield between
-  renders so scrolling can paint). MuPDF renders synchronously, so the
-  generation guard is checked before rendering; a zoom commit or close
-  discards superseded work instead of installing it. Canvases are
-  capped at iOS limits (4096px side, 16.7M pixels) and at 1.6× CSS width
-  (rendering at full device DPR costs 4× the pixels for marginal sharpness);
-  retained pages (current ±3) share a ~40M-pixel budget; eviction zeroes
-  backing stores and never destroys the highlight layer.
+- **Lazy rendering**: an `IntersectionObserver` (500px margin) queues pages
+  near the viewport through a 2-wide render queue (nearest first, stale
+  entries skipped). Render tasks are cancellable and generation-guarded, so
+  a zoom commit or close discards superseded rasters instead of installing
+  them. Canvases are capped at iOS limits (4096px side, 16.7M pixels) and
+  retained pages share a ~40M-pixel budget around the current page; eviction
+  zeroes backing stores and never destroys the highlight layer.
 - **Stable geometry**: every wrapper has an explicit width/height derived from
   the page's aspect ratio (`ratios[]`). Ratios are measured during real
   renders only — there is no background sweep over every page. Page offsets
@@ -135,10 +131,9 @@ activates regardless — one 404 must not discard the whole install (the old
 atomic `addAll` did exactly that, silently).
 
 Vendor libraries are not loaded in `index.html`: `app.js` injects jszip +
-epub.ts only when an EPUB opens, and dynamically imports the MuPDF ESM
-module only when a PDF opens (its 10 MB `.wasm` sibling is fetched then and
-runtime-cached by the service worker, not precached at install). Closing a
-PDF destroys the MuPDF document instead of leaking it across books.
+epub.ts only when an EPUB opens, and pdf.js only when a PDF opens (the PDF
+worker URL is absolute and version-matched). Closing a PDF cancels render
+tasks and destroys the pdf.js document instead of leaking it across books.
 
 EPUB gestures are captured by a parent-document touch layer over the
 viewer (`.epub-touch`), hidden in marker mode. Touch events that start
