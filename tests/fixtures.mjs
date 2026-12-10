@@ -1,5 +1,8 @@
 /* Generates tiny synthetic test books (no copyrighted content):
    - fixtures/sample.epub       : 3 Arabic chapters, RTL spine
+   - fixtures/styled.epub       : same book, but paragraphs carry their own
+                                  font-size/line-height CSS like real books
+                                  (regression fixture for the font-size bug)
    - fixtures/broken-spine.epub : same book with a dangling <itemref>, the way
                                   converted/OCR'd epubs ship; must still open
    - fixtures/sample.pdf        : 20 pages of simple text
@@ -11,12 +14,13 @@ import { join } from "node:path";
 
 const DIR = fileURLToPath(new URL("./fixtures", import.meta.url));
 export const EPUB_PATH = join(DIR, "sample.epub");
+export const STYLED_EPUB_PATH = join(DIR, "styled.epub");
 export const BROKEN_EPUB_PATH = join(DIR, "broken-spine.epub");
 export const PDF_PATH = join(DIR, "sample.pdf");
 
 const ARABIC = "هذا نصٌّ تجريبيٌّ لفحص قارئ الكتب. يقرأ من اليمين إلى اليسار، ويُعرض بخطٍّ عربيٍّ واضح. ";
 
-async function makeEpub({ danglingSpine = false } = {}) {
+async function makeEpub({ danglingSpine = false, styled = false } = {}) {
   const zip = new JSZip();
   zip.file("mimetype", "application/epub+zip", { compression: "STORE" });
   zip.file("META-INF/container.xml", `<?xml version="1.0"?>
@@ -41,9 +45,13 @@ async function makeEpub({ danglingSpine = false } = {}) {
 </package>`);
   for (const n of chapters) {
     const body = Array.from({ length: 12 }, (_, i) => `<p>الفصل ${n} — السطر ${i + 1}. ${ARABIC}</p>`).join("\n");
+    // The styled variant mimics real-world books: absolute paragraph sizes
+    // in the book's own CSS, which used to defeat the reader's font-size
+    // setting (it only restyled <body>, and inheritance loses).
+    const bookCss = styled ? `<style>p{font-size:12pt !important;line-height:1.2 !important}</style>` : "";
     zip.file(`chapter${n}.xhtml`, `<?xml version="1.0" encoding="utf-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml" dir="rtl" xml:lang="ar">
-<head><title>الفصل ${n}</title></head>
+<head><title>الفصل ${n}</title>${bookCss}</head>
 <body>${body}</body></html>`);
   }
   return zip.generateAsync({ type: "nodebuffer", mimeType: "application/epub+zip" });
@@ -82,6 +90,7 @@ export async function ensureFixtures() {
   await mkdir(DIR, { recursive: true });
   const has = async (p) => !!(await stat(p).catch(() => null));
   if (!(await has(EPUB_PATH))) await writeFile(EPUB_PATH, await makeEpub());
+  if (!(await has(STYLED_EPUB_PATH))) await writeFile(STYLED_EPUB_PATH, await makeEpub({ styled: true }));
   if (!(await has(BROKEN_EPUB_PATH))) await writeFile(BROKEN_EPUB_PATH, await makeEpub({ danglingSpine: true }));
   if (!(await has(PDF_PATH))) await writeFile(PDF_PATH, makePdfBuffer());
 }

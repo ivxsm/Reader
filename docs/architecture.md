@@ -24,13 +24,24 @@ from.
 
 ## EPUB reader
 
-epub.js renders each section into an iframe. Consequences:
+epub.js renders each section into an iframe, in continuous `scrolled` flow
+(the continuous manager stacks sections vertically in one scrolling
+container, like the PDF reader; neighbouring sections load as you scroll
+toward them and far ones are trimmed). Consequences:
 
 - Touch events do not bubble out of the iframe, so gesture handlers are attached
-  to the iframe document on every `rendered` event.
-- In paginated mode the iframe is wider than the viewport (the next column is
-  pre-laid-out), so `clientX` must be mapped through
+  to the iframe document on every `rendered` event. Vertical drags are left to
+  the browser (`touch-action: pan-y` is injected into each chapter document);
+  horizontal swipes and pinch are handled in code.
+- The iframe is scaled by pinch zoom, so `clientX` must be mapped through
   `frameElement.getBoundingClientRect()` before testing tap zones.
+- Font size/family/line-height cannot rely on epub.js body overrides:
+  `themes.fontSize()` sets an inline style on `<body>` only, and a book's own
+  `p { font-size: … }` rule beats anything inherited from body. `applyEpubCss()`
+  therefore injects a `<style id="reader-epub-css">` into every chapter,
+  targeting the text elements with `!important` (headings get multipliers of
+  the chosen size); `applyToRendition()` rescales `scrollTop` by the
+  height ratio so the reading position survives a size change.
 - Direction comes from the spine's `page-progression-direction`; when absent,
   Arabic books default to RTL so tap zones and page order are right.
 

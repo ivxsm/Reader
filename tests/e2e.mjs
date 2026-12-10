@@ -3,7 +3,7 @@
    Run with: npm test */
 import puppeteer from "puppeteer";
 import { serve } from "./serve.mjs";
-import { ensureFixtures, EPUB_PATH, BROKEN_EPUB_PATH, PDF_PATH } from "./fixtures.mjs";
+import { ensureFixtures, EPUB_PATH, STYLED_EPUB_PATH, BROKEN_EPUB_PATH, PDF_PATH } from "./fixtures.mjs";
 
 let passed = 0, failed = 0;
 const check = (name, ok, extra = "") => {
@@ -72,7 +72,18 @@ try {
   await page.touchscreen.tap(40, 400);
   await sleep(1200);
   const pct1 = await epubPct();
-  check("epub tap on the left turns the page", pct1 > pct0, `${pct0} -> ${pct1}`);
+  check("epub tap on the left advances the page", pct1 > pct0, `${pct0} -> ${pct1}`);
+
+  // vertical drag must natively scroll the continuous container (the
+  // paginated flow this replaced ignored vertical drags entirely)
+  const epubTop = () => page.$eval("#viewer .epub-container", (e) => e.scrollTop);
+  const etop0 = await epubTop();
+  await drag(195, 600, 195, 200);
+  const etop1 = await epubTop();
+  check("epub vertical drag scrolls the page", etop1 > etop0 + 150, `${Math.round(etop0)} -> ${Math.round(etop1)}`);
+  await drag(195, 200, 195, 600);
+  const etop2 = await epubTop();
+  check("epub vertical drag back up scrolls back", etop2 < etop1 - 150, `${Math.round(etop1)} -> ${Math.round(etop2)}`);
 
   // two-finger pinch over the same iframe scales the epub container
   const pinch = async (cx, cy, from, to) => {
@@ -190,6 +201,42 @@ try {
   await page.reload({ waitUntil: "networkidle2" });
   await page.waitForSelector(".book", { timeout: 15000 });
   check("books survive a reload (IndexedDB)", (await page.$$eval(".book", (e) => e.length)) === 3);
+
+  console.log("epub font size on a book with its own CSS");
+  // styled.epub paragraphs set font-size/line-height in book CSS — the
+  // reader setting must override them (it used to only restyle <body>,
+  // which inheritance loses against, so +/− appeared to do nothing).
+  await (await page.$("#fileInput")).uploadFile(STYLED_EPUB_PATH);
+  await page.waitForFunction(() => document.querySelectorAll(".book").length >= 4, { timeout: 15000 });
+  await page.evaluate(() => {
+    const card = [...document.querySelectorAll(".book")]
+      .find((el) => el.querySelector(".title").textContent.includes("styled"));
+    card.querySelector(".meta").click();
+  });
+  await page.waitForSelector("#viewer iframe", { timeout: 25000 });
+  await sleep(3500);
+  const pFontSize = () => page.evaluate(() => {
+    const d = document.querySelector("#viewer iframe").contentDocument;
+    const p = d.querySelector("p");
+    return p ? parseFloat(d.defaultView.getComputedStyle(p).fontSize) : NaN;
+  });
+  const fs0 = await pFontSize();
+  await page.evaluate(() => document.querySelector("#settingsBtn").click());
+  await sleep(300);
+  for (let i = 0; i < 4; i++) {
+    await page.evaluate(() => document.querySelector('[data-step="size"][data-dir="1"]').click());
+    await sleep(250);
+  }
+  const fs1 = await pFontSize();
+  check("font-size + overrides the book's paragraph CSS", fs1 > fs0 + 2, `${fs0}px -> ${fs1}px`);
+  for (let i = 0; i < 8; i++) {
+    await page.evaluate(() => document.querySelector('[data-step="size"][data-dir="-1"]').click());
+    await sleep(150);
+  }
+  const fs2 = await pFontSize();
+  check("font-size − overrides the book's paragraph CSS", fs2 < fs1 - 4, `${fs1}px -> ${fs2}px`);
+  await page.evaluate(() => document.querySelector("#backBtn").click());
+  await sleep(600);
 
   check("no uncaught page errors", errors.length === 0, errors.slice(0, 2).join(" | "));
 } catch (e) {

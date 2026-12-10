@@ -9,7 +9,8 @@ is no server, no account, and no upload.
 ## Features
 
 **EPUB**
-- RTL-correct pagination, tap zones (left = next page in Arabic), swipe to turn
+- Continuous vertical scrolling like the PDF reader, RTL-correct tap zones
+  (left = advance a screen in Arabic), horizontal swipe to advance/retreat
 - Handles books built for Arabic: font, size and line-spacing controls,
   reading position saved per book
 - Repairs EPUBs produced by PDF converters that store Arabic as visual-order

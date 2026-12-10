@@ -1,6 +1,6 @@
 /* Reader settings + library, persisted in Convex via /api. */
 const $ = (s) => document.querySelector(s);
-const APP_VERSION = "v28";
+const APP_VERSION = "v29";
 
 const FONTS = {
   amiri: "'Amiri', serif",
@@ -375,14 +375,59 @@ function renderSettings() {
   document.documentElement.dataset.theme = settings.theme;
 }
 
+/* epub.js themes.fontSize() only puts an inline font-size on <body>
+   (without !important), and book stylesheets set font-size on p/div/…
+   directly. A direct rule on an element always beats a value inherited
+   from body, so the settings appeared to do nothing on most real books.
+   Fix: inject our own <style> into every chapter iframe, targeting the
+   text elements themselves with !important, appended last in <head>.
+   Headings keep a multiplier of the chosen size; inline elements inherit
+   from their block so emphasis sizes survive. */
+function epubCssText() {
+  const s = settings.fontSize, lh = settings.lineHeight;
+  const fam = FONTS[settings.fontFamily] || FONTS.amiri;
+  const size = (n) => Math.round(s * n) + "px";
+  const text = "body p, body div, body li, body td, body th, body blockquote, body section, body article, body figcaption, body dt, body dd";
+  const inline = "body span, body a, body em, body strong, body b, body i, body u, body font";
+  return [
+    `html, body { font-family: ${fam} !important; font-size: ${s}px !important; line-height: ${lh} !important; touch-action: pan-y; }`,
+    `${text} { font-family: ${fam} !important; font-size: ${s}px !important; line-height: ${lh} !important; }`,
+    `body h1 { font-size: ${size(1.8)} !important; line-height: ${lh} !important; }`,
+    `body h2 { font-size: ${size(1.5)} !important; line-height: ${lh} !important; }`,
+    `body h3 { font-size: ${size(1.3)} !important; line-height: ${lh} !important; }`,
+    `body h4 { font-size: ${size(1.15)} !important; line-height: ${lh} !important; }`,
+    `body h5 { font-size: ${size(1.05)} !important; line-height: ${lh} !important; }`,
+    `body h6 { font-size: ${s}px !important; line-height: ${lh} !important; }`,
+    `${inline} { font-size: inherit !important; line-height: inherit !important; font-family: inherit !important; }`,
+    `body small { font-size: ${size(0.85)} !important; }`,
+    `body sup, body sub { font-size: ${size(0.75)} !important; line-height: 1 !important; }`,
+  ].join("\n");
+}
+function applyEpubCss(doc) {
+  if (!doc || !doc.head || !doc.body) return;
+  let st = doc.getElementById("reader-epub-css");
+  if (!st) {
+    st = doc.createElement("style");
+    st.id = "reader-epub-css";
+    doc.head.appendChild(st); // last, so it wins ties against book CSS
+  }
+  st.textContent = epubCssText();
+}
+
 function applyToRendition() {
   if (!rendition) return;
-  rendition.themes.fontSize(`${settings.fontSize}px`);
-  rendition.themes.override("line-height", `${settings.lineHeight}`);
+  // Snapshot the scroll position so a font change can rescale it: taller
+  // text must not leave the reader looking at earlier content.
+  const box = document.querySelector("#viewer .epub-container");
+  const h0 = box && box.scrollHeight, t0 = box && box.scrollTop;
+  // Priority (3rd arg) so future chapters get !important inline styles on
+  // body too — the injected stylesheet below handles the text elements.
+  rendition.themes.override("font-size", `${settings.fontSize}px`, true);
+  rendition.themes.override("line-height", `${settings.lineHeight}`, true);
   rendition.themes.font(FONTS[settings.fontFamily] || FONTS.amiri);
   rendition.themes.select(settings.theme);
-  for (const [name, rules] of Object.entries(THEMES)) rendition.themes.register(name, rules);
-  rendition.themes.select(settings.theme);
+  for (const c of rendition.getContents()) applyEpubCss(c.document);
+  if (box && h0 > 0 && box.scrollHeight !== h0) box.scrollTop = t0 * (box.scrollHeight / h0);
 }
 
 async function saveSettings() {
@@ -527,10 +572,18 @@ async function openBook(id) {
   }
   rendition = book.renderTo("viewer", {
     width: "100%", height: "100%",
-    flow: "paginated", spread: "none",
+    // Continuous scrolled flow: sections stack vertically and the finger
+    // scrolls them like the PDF reader. The paginated flow made vertical
+    // drags do nothing (the iframe body hid overflow), leaving only the
+    // left/right tap zones to turn pages.
+    flow: "scrolled", manager: "continuous",
     allowScriptedContent: false,
     direction: rtl ? "rtl" : "ltr",
   });
+  // Register themes once here: registerRules() appends fresh CSS rules on
+  // every call, so re-registering from applyToRendition() (every settings
+  // click) leaked duplicate rules into each chapter iframe.
+  for (const [name, rules] of Object.entries(THEMES)) rendition.themes.register(name, rules);
   applyToRendition();
 
   const { title } = (await LocalStore.list()).find((b) => b.id === id) || {};
@@ -583,21 +636,17 @@ async function openBook(id) {
   };
 
   let turning = false;
-  const locCfi = () => (rendition.location && rendition.location.start.cfi) || "";
   const turn = async (dir) => {
     if (!rendition || turning) return;
     turning = true;
     try {
-      const before = locCfi();
+      // In the continuous scrolled manager, next()/prev() scroll by one
+      // viewport height (and load neighbouring sections as needed), so a
+      // tap advances a screenful like the PDF reader. The old fallback
+      // that jumped to the neighbouring section when the CFI had not
+      // changed yet raced the scroll animation and skipped whole
+      // chapters — and is unnecessary now that sections stack vertically.
       if (dir > 0) await rendition.next(); else await rendition.prev();
-      // Scanned/OCR books have one page per spine section, so epub.js cannot
-      // scroll inside them and the location never changes. Step to the
-      // neighbouring section instead of leaving the tap doing nothing.
-      if (locCfi() === before && rendition.location) {
-        const cur = rendition.location.start.index;
-        const next = Math.min(book.spine.length - 1, Math.max(0, cur + (dir > 0 ? 1 : -1)));
-        if (next !== cur) await rendition.display(book.spine.get(next).href);
-      }
     } catch (e) { /* never let a gesture throw */ }
     turning = false;
   };
@@ -611,11 +660,10 @@ async function openBook(id) {
   };
 
   const bindGestures = (doc, inFrame) => {
-    let start = null, last = null, pinch = null, mode = null;
+    let start = null, last = null, pinch = null, mode = null, startAt = 0;
 
-    // In paginated mode the iframe is wider (or scaled) than the visible
-    // column, so map iframe coordinates back into the viewer before testing
-    // tap zones.
+    // The iframe is scaled by pinch zoom, so map iframe coordinates back
+    // into the viewer before testing tap zones.
     const toViewer = (clientX, clientY) => {
       const vr = viewer.getBoundingClientRect();
       if (!inFrame) return { x: clientX - vr.left, y: clientY - vr.top };
@@ -636,12 +684,16 @@ async function openBook(id) {
       pinch = null; mode = null;
       const t = e.touches[0];
       start = last = { x: t.clientX, y: t.clientY };
+      startAt = Date.now();
     }, { passive: true });
 
     doc.addEventListener("touchmove", (e) => {
       if (!rendition || pdfState) return;
       if (mode === "pinch" && pinch && e.touches.length === 2) {
-        e.preventDefault();
+        // Guarded: once Chrome claims a gesture as a scroll, touchmove
+        // arrives with cancelable=false and preventDefault() only logs
+        // an "ignored attempt to cancel" console error.
+        if (e.cancelable) e.preventDefault();
         if (pinch.d0 > 0) {
           const mid = toViewer((e.touches[0].clientX + e.touches[1].clientX) / 2,
                                (e.touches[0].clientY + e.touches[1].clientY) / 2);
@@ -654,16 +706,18 @@ async function openBook(id) {
       const dx = t.clientX - start.x, dy = t.clientY - start.y;
       if (epubState.zoom.s > 1) {
         // Zoomed in: one finger pans the page instead of turning it.
-        e.preventDefault(); mode = "pan";
+        if (e.cancelable) e.preventDefault(); mode = "pan";
         epubState.zoom.x += t.clientX - last.x;
         epubState.zoom.y += t.clientY - last.y;
         last = { x: t.clientX, y: t.clientY };
         clampZoom(); applyZoom();
         return;
       }
-      // Horizontal drags must not be taken over by the browser as scrolls,
-      // or touchend never arrives and swipes are silently dropped.
-      if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy)) { e.preventDefault(); mode = "swipe"; }
+      // Vertical drags are left alone: touch-action: pan-y (injected CSS)
+      // lets the browser natively scroll the continuous container, like
+      // the PDF reader. Horizontal drags must not be taken over as
+      // scrolls, or touchend never arrives and swipes are dropped.
+      if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy)) { if (e.cancelable) e.preventDefault(); mode = "swipe"; }
     }, { passive: false });
 
     doc.addEventListener("touchend", (e) => {
@@ -680,10 +734,23 @@ async function openBook(id) {
         if (c && selectionRange(doc)) { addEpubHlFrom(c); return; }
       }
       if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy) * 1.2) { turn(dx < 0 ? 1 : -1); return; }
-      if (Math.abs(dx) < 12 && Math.abs(dy) < 12) tapAt(toViewer(t.clientX, t.clientY).x);
+      // A tap must be short as well as unmoved (same rule as the PDF
+      // reader); a held touch is a selection/long-press, not a tap.
+      if (Math.abs(dx) < 12 && Math.abs(dy) < 12 && Date.now() - startAt <= 350) tapAt(toViewer(t.clientX, t.clientY).x);
     }, { passive: true });
 
     doc.addEventListener("touchcancel", () => { start = last = pinch = null; mode = null; }, { passive: true });
+
+    // Desktop wheel: forward manually and suppress the native scroll —
+    // Chrome otherwise scrolls the ancestor container itself *in
+    // addition* to this handler, doubling every wheel notch.
+    doc.addEventListener("wheel", (e) => {
+      if (!rendition || pdfState || epubState.zoom.s > 1) return;
+      const box = epubBox();
+      if (!box) return;
+      e.preventDefault();
+      box.scrollTop += e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
+    }, { passive: false });
 
     // Desktop: drag to turn pages, drag-select still marks text.
     let down = null;
@@ -725,6 +792,7 @@ async function openBook(id) {
   bindGestures(document, false);
   rendition.on("rendered", () => {
     for (const c of rendition.getContents()) {
+      applyEpubCss(c.document);
       if (!c._gestures) { c._gestures = true; bindGestures(c.document, true); }
     }
     applyZoom();
@@ -759,11 +827,21 @@ async function openBook(id) {
   } catch (e) { /* highlights are optional */ }
 
   rendition.on("relocated", (loc) => {
-    // loc.start.percent is 0 unless locations are generated; derive the
-    // percentage from the spine position + page within the section instead.
-    const d = loc.start.displayed || { page: 1, total: 1 };
-    const frac = (loc.start.index + (d.page - 1) / d.total) / book.spine.length;
-    const pct = Math.min(100, Math.round(Math.max(0, frac) * 100));
+    // In scrolled flow the container's own scroll fraction is the honest
+    // progress (the paginated formula from spine position + displayed
+    // page stalls well short of 100% because the last section can never
+    // become the "start" page). Fall back to that formula if the
+    // container has no scroll range yet (book still laying out).
+    const box = viewer.querySelector(".epub-container");
+    const max = box ? box.scrollHeight - box.clientHeight : 0;
+    let pct;
+    if (max > 0) {
+      pct = Math.min(100, Math.round(Math.max(0, box.scrollTop / max) * 100));
+    } else {
+      const d = loc.start.displayed || { page: 1, total: 1 };
+      const frac = (loc.start.index + (d.page - 1) / d.total) / book.spine.length;
+      pct = Math.min(100, Math.round(Math.max(0, frac) * 100));
+    }
     $("#percent").textContent = pct + "%";
     localStorage.setItem(`pos:${id}`, JSON.stringify({ cfi: loc.start.cfi, percent: pct }));
     clearTimeout(saveTimer);
@@ -1018,7 +1096,7 @@ async function openPdf(id, buf) {
   scroller.addEventListener("touchmove", (e) => {
     if (!st.viewer.classList.contains("lock-x") || e.touches.length !== 1) return;
     const dx = Math.abs(e.touches[0].clientX - tx), dy = Math.abs(e.touches[0].clientY - ty);
-    if (dx > 8 && dx > dy) e.preventDefault();
+    if (dx > 8 && dx > dy && e.cancelable) e.preventDefault();
   }, { passive: false });
   scroller.addEventListener("contextmenu", (e) => e.preventDefault());
   let lastTap = { t: 0, side: 0, timer: null };
