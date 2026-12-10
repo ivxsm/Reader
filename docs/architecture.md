@@ -79,48 +79,18 @@ Files that do not contain presentation forms are returned untouched.
 pdf.js renders pages to canvases inside `.pdf-page` wrappers stacked in a
 scrolling `#viewer`.
 
-- **Tiered priority pipeline**: an `IntersectionObserver` (1200px margin)
-  prefetches a wide window at low quality, and a settle-time pass
-  (`pumpAhead`, 150ms debounce) queues visible pages at full sharpness,
-  the next 3 pages in the reading direction at full, then low-res pages
-  further ahead and a few behind; an idle pass (500ms no touch, queue
-  drained) extends full coverage to +5 and low to ±8. Rendering runs 2
-  wide through one queue with dedupe/promotion (a queued low job is
-  upgraded in place by a full request; a queued full job is never
-  downgraded); stale or out-of-window jobs drop at dequeue. Renders are
-  cancellable and generation-guarded, so a zoom commit or close discards
-  superseded rasters instead of installing them. Each wrap owns a
-  permanent canvas under its highlight layer; renders paint into a
-  throwaway canvas and blit in, so installs never churn the DOM. The
-  throwaway is an `OffscreenCanvas` painted by pdf.js's renderer worker
-  (v6, loaded as an ES module; DOM-canvas fallback where OffscreenCanvas
-  is unavailable), so painting never blocks the scrolling main thread —
-  with pdf.js 3.11 every paint operation executed on the main thread in
-  chunks, which is what made scrolling itself jank on iPad despite pages
-  being ready ahead. Scroll
-  velocity is tracked per frame: above ~1.5 viewports/s the reader is
-  "flinging" — only fast 0.35× low renders are queued (full renders cap
-  at 1 concurrent) so a readable page lands immediately wherever the
-  scroll stops, and the settle pass sharpens it after. Canvases are
-  capped at iOS limits (4096px side, 16.7M pixels, 64M-byte area via
-  `canvasMaxAreaInBytes`) and retained pages share a ~40M-pixel budget
-  with directional retention (full: cur−2..cur+5 moving down, mirrored
-  moving up; low: ±8; visible always kept); eviction zeroes backing
-  stores and never destroys the highlight layer.
+- **Lazy rendering**: an `IntersectionObserver` (1500px margin) renders pages
+  near the viewport; canvases further than ~10 pages away are dropped to bound
+  memory.
 - **Stable geometry**: every wrapper has an explicit width/height derived from
-  the page's aspect ratio (`ratios[]`). Ratios are measured during real
-  renders only — there is no background sweep over every page. Page offsets
-  are cached arithmetic (padding + heights + margins) with no `offsetTop`
-  reads in scroll/resize paths, and `setWrapSize()` compensates `scrollTop`
-  from the cache when a page *above* the viewport changes size.
-- **Zoom** is a float (0.7–3.0) applied to page width. Pinch previews with a
-  translating/scaling CSS `transform` that tracks the moving midpoint; on
-  release (both fingers up) `commitZoom()` captures the anchor as
-  (page, fractionX, fractionY) from cached offsets, rewrites wrapper sizes,
-  and restores the anchor exactly — margins and placeholder ratios cannot
-  drift it. Visible canvases then sharpen through the render queue. Safari's
-  native gesture zoom is blocked while the PDF reader is open
-  (`gesturestart`/`gesturechange` guard plus `touch-action: pan-x pan-y`).
+  the page's aspect ratio (`ratios[]`, computed progressively in the background).
+  That stops layout shifts while scrolling, and `setWrapSize()` compensates
+  `scrollTop` when a page *above* the viewport changes size.
+- **Zoom** is a float (0.7–3.0) applied to page width. Pinch previews with a CSS
+  `transform` on the page container; on release `commitZoom()` rewrites the
+  wrapper sizes, re-anchors scroll so the content under the fingers stays put,
+  and marks visible canvases for re-render (they stretch immediately, then
+  sharpen page by page — no blank pause).
 - **Horizontal lock** removes the horizontal scroll range entirely: the wrapper
   is offset with a negative margin equal to the saved `scrollLeft`, and
   `overflow-x: hidden` plus `touch-action: pan-y` prevent any sideways panning.

@@ -2,7 +2,7 @@
 const $ = (s) => document.querySelector(s);
 /* Single asset version: index.html sets window.__READER_V__ before app.js
    runs; sw.js derives its cache name from the ?v= on its own script URL. */
-const APP_VERSION = "v" + (window.__READER_V__ || "35");
+const APP_VERSION = "v" + (window.__READER_V__ || "36");
 
 const FONTS = {
   amiri: "'Amiri', serif",
@@ -42,18 +42,15 @@ async function ensureEpubLibs() {
   await loadScriptOnce("epub", vendorUrl("epub.min.js"));
   if (typeof ePub === "undefined") throw new Error("epub.js did not register (ePub global missing)");
 }
-// pdf.js >= 4 ships ESM only (no classic-script global), so it is loaded
-// with a dynamic import. The module namespace is kept in pdfjsLib and
-// used exactly like the old global (GlobalWorkerOptions, getDocument).
+// pdf.js 3.x legacy build: a classic script that publishes the pdfjsLib
+// global. It is loaded on demand (only for PDF books) and cached here.
 let pdfjsLib = null;
-let pdfLibPromise = null;
 async function ensurePdfLib() {
   if (pdfjsLib) return pdfjsLib;
-  if (!pdfLibPromise) {
-    pdfLibPromise = import(vendorUrl("pdf.min.mjs")).then((m) => { pdfjsLib = m; return m; });
-    pdfLibPromise.catch(() => { pdfLibPromise = null; }); // allow retry after a failed load
-  }
-  return pdfLibPromise;
+  await loadScriptOnce("pdf", vendorUrl("pdf.min.js"));
+  if (typeof window.pdfjsLib === "undefined") throw new Error("pdf.js did not register (pdfjsLib global missing)");
+  pdfjsLib = window.pdfjsLib;
+  return pdfjsLib;
 }
 
 
@@ -1156,13 +1153,6 @@ async function openBook(id) {
 
 const PDF_ZOOM_MIN = 0.7, PDF_ZOOM_MAX = 3;
 const PDF_STEP_DEFAULT = 85; // % of viewport height per single tap
-/* Raster budgets. iOS Safari refuses/discards canvases over 16.7M pixels
-   (4096x4096 class limits), so raster scale is capped independently of the
-   layout zoom: pages stretch crisply enough and sharpen within the cap
-   instead of rendering blank. Retained canvases share one pixel budget. */
-const PDF_MAX_CANVAS_PX = 16777216, PDF_MAX_CANVAS_SIDE = 4096;
-const PDF_RETAIN_PX = 40000000;
-const PDF_PAD_TOP = 10, PDF_PAGE_GAP = 8; // mirrors .pdf-pages/.pdf-page CSS
 let pdfState = null;
 
 function viewerClass(pdf) {
@@ -1190,13 +1180,11 @@ async function openPdf(id, buf) {
     return;
   }
   viewerClass(true);
-  // Absolute URL against the document base: subpath-proof (GitHub Pages
-  // project path) and version-matched to the API build. A relative worker
-  // that 404s silently demotes pdf.js to a main-thread fake worker, which
-  // freezes scrolling — exactly the lag this avoids.
-  pdfjsLib.GlobalWorkerOptions.workerSrc = vendorUrl("pdf.worker.min.mjs");
+  // Absolute, version-matched worker: a worker URL that 404s silently demotes
+  // pdf.js to a fake worker on the main thread, which freezes scrolling.
+  pdfjsLib.GlobalWorkerOptions.workerSrc = vendorUrl("pdf.worker.min.js");
   let doc;
-  try { doc = await pdfjsLib.getDocument({ data: buf, canvasMaxAreaInBytes: 67108864 }).promise; }
+  try { doc = await pdfjsLib.getDocument({ data: buf }).promise; }
   catch (e) {
     $("#viewer").innerHTML = `<div class="loading error">تعذر فتح ملف PDF: ${esc(String(e.message || e))}</div>`;
     return;
@@ -1218,13 +1206,7 @@ async function openPdf(id, buf) {
 
   const zoom = Math.min(PDF_ZOOM_MAX, Math.max(PDF_ZOOM_MIN, parseFloat(localStorage.getItem("pdfZoom")) || 1));
   const st = { id, doc, viewer, scroller, wraps: [], ratios: new Array(doc.numPages).fill(null),
-               rendered: new Map(), renderedZoom: new Map(), rendering: new Set(),
-               tasks: new Map(), queue: [], activeRenders: 0, gen: 0,
-               dirty: new Set(), fails: new Map(), off: null, sharpenTimer: null, gestureOff: null,
-               tier: new Map(), visibleSet: new Set(), activeFull: 0,
-               vel: 0, dir: 1, fling: false, lastTouchAt: 0, lastScrollTop: 0, lastScrollT: 0,
-               idleTimer: null, idleExtendedFor: 0,
-               zoom, curPage: startPage, observer: null,
+               rendered: new Map(), rendering: new Set(), zoom, curPage: startPage, observer: null,
                marker: false, color: localStorage.getItem("hlColor") || "yellow",
                hlByPage: new Map(), capture: null, undo: [] };
   pdfState = st;
@@ -1236,10 +1218,6 @@ async function openPdf(id, buf) {
     wrap.className = "pdf-page";
     wrap.dataset.page = i;
     wrap.innerHTML = `<div class="pdf-ph">${i} / ${doc.numPages}</div><div class="hl-layer"></div>`;
-    const permCv = document.createElement("canvas");
-    permCv.className = "pdf-canvas";
-    permCv.width = permCv.height = 0;
-    wrap.insertBefore(permCv, wrap.querySelector(".hl-layer"));
     scroller.appendChild(wrap);
     st.wraps.push(wrap);
   }
@@ -1340,39 +1318,35 @@ async function openPdf(id, buf) {
   }).catch(() => {});
 
   st.observer = new IntersectionObserver((entries) => {
-    for (const en of entries) {
-      if (!en.isIntersecting) continue;
-      const no = Number(en.target.dataset.page);
-      enqueueRender(no, "low", 3);
-    }
-  }, { root: viewer, rootMargin: "1200px 0px" });
+    for (const en of entries) if (en.isIntersecting) renderPdfPage(Number(en.target.dataset.page));
+  }, { root: viewer, rootMargin: "1500px 0px" });
   st.wraps.forEach((w) => st.observer.observe(w));
 
-  // iOS Safari ignores viewport user-scalable=no and touch-action pinch
-  // suppression is unreliable there, so block the native gesture zoom
-  // while the PDF reader is open and let our pinch handling own zoom.
-  const gestureGuard = (e) => { if (pdfState === st) e.preventDefault(); };
-  document.addEventListener("gesturestart", gestureGuard);
-  document.addEventListener("gesturechange", gestureGuard);
-  st.gestureOff = () => {
-    document.removeEventListener("gesturestart", gestureGuard);
-    document.removeEventListener("gesturechange", gestureGuard);
-  };
-
   sizePdfPages();
-  // Jump to the saved page using cached arithmetic offsets (no layout reads).
+  // jump to the saved page once the first pages have real heights
   requestAnimationFrame(() => {
-    if (pdfState !== st) return;
-    if (startPage > 1 && st.off) viewer.scrollTop = Math.max(0, st.off.tops[startPage - 1] - 4);
+    const w = st.wraps[startPage - 1];
+    if (startPage > 1 && w) viewer.scrollTop = w.offsetTop - 4;
     snapReadingX();
-    pumpAhead();
   });
 
-  // Page aspect ratios are measured during real renders (renderPdfPage)
-  // only. The previous background sweep called getPage() for every page
-  // and resized the whole document per batch, competing with rendering
-  // and causing scroll jank; unvisited pages keep the 1.414 placeholder
-  // until they are actually approached.
+  // Compute every page's real aspect ratio in the background so placeholder
+  // heights stop shifting while you scroll (the source of scroll jank).
+  let ratioCursor = 0;
+  const computeRatios = async () => {
+    if (pdfState !== st) return;
+    const end = Math.min(st.doc.numPages, ratioCursor + 20);
+    for (; ratioCursor < end; ratioCursor++) {
+      if (st.ratios[ratioCursor] != null) continue;
+      try {
+        const pg = await st.doc.getPage(ratioCursor + 1);
+        const vp = pg.getViewport({ scale: 1 });
+        st.ratios[ratioCursor] = vp.height / vp.width;
+      } catch (e) { st.ratios[ratioCursor] = 1.414; }
+    }
+    if (pdfState === st) { sizePdfPages(); if (ratioCursor < st.doc.numPages) setTimeout(computeRatios, 60); }
+  };
+  computeRatios();
 
   // Touch zones: left 37.5% = tap to advance lines / double-tap = next page;
   // right 37.5% = same backwards; middle 25% is a dead zone (used for the
@@ -1380,98 +1354,54 @@ async function openPdf(id, buf) {
   // browser's native scroll handles it and no tap action fires, so you can
   // swipe-scroll freely from anywhere on the screen.
   const TAP_SLOP = 12, TAP_MS = 350;
-  let tx = 0, ty = 0, tTime = 0, multi = false, pinch = null, pendingPinch = null;
+  let tx = 0, ty = 0, tTime = 0, multi = false, pinch = null;
   const tapZone = (clientX) => {
     const x = clientX - viewer.getBoundingClientRect().left, w = viewer.clientWidth;
     return x < w * 0.375 ? 1 : x > w * 0.625 ? -1 : 0; // 1=forward(left, RTL), 0=middle
   };
   const cancelAnim = () => { if (pdfAnim) { cancelAnimationFrame(pdfAnim); pdfAnim = null; } };
   scroller.addEventListener("touchstart", (e) => {
-    st.lastTouchAt = Date.now();
     if (e.touches.length === 2) {
       multi = true;
       const [a, b] = [e.touches[0], e.touches[1]];
       const sr = scroller.getBoundingClientRect();
       const mx = (a.clientX + b.clientX) / 2, my = (a.clientY + b.clientY) / 2;
       pinch = { d0: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) || 1,
-                z0: st.zoom, mx, my, mx0: mx, my0: my, ax: mx - sr.left, ay: my - sr.top, z: st.zoom };
+                z0: st.zoom, mx, my, ax: mx - sr.left, ay: my - sr.top, z: st.zoom };
       scroller.style.transformOrigin = `${pinch.ax}px ${pinch.ay}px`;
-      scroller.style.willChange = "transform";
       return;
     }
     if (e.touches.length > 1) { multi = true; return; }
     multi = false;
-    pendingPinch = null;
     cancelAnim(); // user grabbed the screen — stop any running tap animation
     tx = e.touches[0].clientX; ty = e.touches[0].clientY; tTime = Date.now();
   }, { passive: true });
   scroller.addEventListener("touchmove", (e) => {
     if (pinch && e.touches.length === 2) {
-      if (e.cancelable) e.preventDefault();
       const [a, b] = [e.touches[0], e.touches[1]];
       const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) || 1;
       pinch.z = Math.min(PDF_ZOOM_MAX, Math.max(PDF_ZOOM_MIN, pinch.z0 * d / pinch.d0));
-      // Track the moving midpoint: translate the preview by the midpoint
-      // travel so content stays under the fingers during the gesture
-      // instead of sliding (the old scale-only preview pinned the start
-      // point and drifted by (s-1)*travel).
-      pinch.mx = (a.clientX + b.clientX) / 2;
-      pinch.my = (a.clientY + b.clientY) / 2;
-      scroller.style.transform = `translate(${pinch.mx - pinch.mx0}px, ${pinch.my - pinch.my0}px) scale(${pinch.z / pinch.z0})`;
+      scroller.style.transform = `scale(${pinch.z / pinch.z0})`; // live preview, no re-render
       return;
     }
-  }, { passive: false });
+  }, { passive: true });
   // While locked, cancel horizontal-dominant swipes before the browser pans —
   // otherwise a fast fling drags the page sideways for a frame and the pin
   // snaps it back (visible jerk).
   scroller.addEventListener("touchmove", (e) => {
     if (!st.viewer.classList.contains("lock-x") || e.touches.length !== 1) return;
     const dx = Math.abs(e.touches[0].clientX - tx), dy = Math.abs(e.touches[0].clientY - ty);
-    if (dx > 8 && dx > dy && e.cancelable) e.preventDefault();
+    if (dx > 8 && dx > dy) e.preventDefault();
   }, { passive: false });
   scroller.addEventListener("contextmenu", (e) => e.preventDefault());
   let lastTap = { t: 0, side: 0, timer: null };
-  const clearPinchPreview = () => {
-    scroller.style.transform = "";
-    scroller.style.transformOrigin = "";
-    scroller.style.willChange = "";
-  };
-  scroller.addEventListener("touchcancel", () => {
-    // Safari can cancel the gesture (native zoom/scroll takeover). Drop
-    // the preview without committing instead of leaving stuck transforms.
-    if (pinch) { clearPinchPreview(); pinch = null; }
-    pendingPinch = null;
-    multi = false;
-  }, { passive: true });
   scroller.addEventListener("touchend", (e) => {
-    if (pinch && e.touches.length === 1) {
-      // One finger lifted. Browsers fire one touchend per finger, so this
-      // is usually just release sequencing: stash the pinch as pending and
-      // hand the remaining finger to normal panning from its position. If
-      // it lifts again without really panning, the pending zoom commits
-      // below; a real one-finger pan discards it.
-      pendingPinch = pinch;
-      clearPinchPreview();
-      pinch = null; multi = false;
-      const t = e.touches[0];
-      tx = t.clientX; ty = t.clientY; tTime = Date.now();
-      return;
-    }
-    if (pinch && e.touches.length === 0) {
-      // pinch released: commit the final zoom at the final midpoint
-      clearPinchPreview();
+    if (pinch && e.touches.length < 2) {
+      // pinch released: commit the final zoom at the anchor
+      scroller.style.transform = "";
       const p = pinch; pinch = null;
-      commitZoom(p.z, p.mx, p.my, p.z0, { ox: p.ax, oy: p.ay, dx: p.mx - p.mx0, dy: p.my - p.my0 });
+      commitZoom(p.z, p.mx, p.my, p.z0);
       return;
-    }
-    if (pendingPinch && e.touches.length === 0) {
-      const p = pendingPinch; pendingPinch = null;
-      const t = e.changedTouches[0];
-      if (Math.hypot(t.clientX - tx, t.clientY - ty) < 40) {
-        commitZoom(p.z, p.mx, p.my, p.z0, { ox: p.ax, oy: p.ay, dx: p.mx - p.mx0, dy: p.my - p.my0 });
-        return;
-      }
-      // otherwise the remaining finger really panned: drop the stale zoom
     }
     if (multi) return;
     const t = e.changedTouches[0];
@@ -1513,43 +1443,15 @@ async function openPdf(id, buf) {
       if (st.viewer.classList.contains("lock-x") && viewer.scrollLeft !== 0) {
         viewer.scrollLeft = 0; // no horizontal range exists while locked
       }
-      const nowT = performance.now();
-      if (st.lastScrollT) {
-        const dtMs = nowT - st.lastScrollT;
-        if (dtMs > 0) {
-          const instV = Math.abs(viewer.scrollTop - st.lastScrollTop) / dtMs;
-          st.vel = st.vel * 0.65 + instV * 0.35;
-          if (viewer.scrollTop > st.lastScrollTop) st.dir = 1;
-          else if (viewer.scrollTop < st.lastScrollTop) st.dir = -1;
-        }
-      }
-      st.lastScrollTop = viewer.scrollTop;
-      st.lastScrollT = nowT;
-      const vps = Math.max(1, viewer.clientHeight) / 1000; // px per ms per viewport/s
-      if (!st.fling && st.vel > 1.5 * vps) st.fling = true;
-      else if (st.fling && st.vel < 0.5 * vps) st.fling = false;
-      updateVisibleSet(st);
       const mid = viewer.scrollTop + viewer.clientHeight / 2;
       let no = st.curPage;
-      // Binary search over cached arithmetic offsets: zero layout reads
-      // per scroll frame (the old offsetTop loop forced synchronous
-      // layouts for every page on every frame).
-      const off = st.off || (st.off = pageOffsets(st));
-      let lo = 0, hi = off.tops.length - 1;
-      while (lo <= hi) {
-        const m = (lo + hi) >> 1;
-        if (mid < off.tops[m]) hi = m - 1;
-        else if (mid >= off.tops[m] + off.heights[m]) lo = m + 1;
-        else { no = m + 1; break; }
+      for (let i = 0; i < st.wraps.length; i++) {
+        const w = st.wraps[i];
+        if (mid >= w.offsetTop && mid < w.offsetTop + w.offsetHeight) { no = i + 1; break; }
       }
-      if (no === st.curPage && lo > hi) no = Math.min(st.doc.numPages, Math.max(1, hi + 1));
-      // Sharpening is debounced to scroll end instead of forcing renders
-      // on every scroll frame while any page is dirty.
-      if (st.dirty.size) scheduleSharpen(st);
+      if (st.dirty && st.dirty.size) renderVisiblePdf(1); // sharpen near pages
       if (no !== st.curPage) {
         st.curPage = no;
-        evictPdfCanvases();
-        scheduleSharpen(st);
         $("#percent").textContent = `${no} / ${st.doc.numPages}`;
         clearTimeout(saveTimer);
         saveTimer = setTimeout(() => {
@@ -1562,311 +1464,60 @@ async function openPdf(id, buf) {
   $("#percent").textContent = `${startPage} / ${doc.numPages}`;
 }
 
-/* Page geometry is computed arithmetically from cached ratios, the
-   scroller padding, and the per-page bottom margin — no offsetTop reads,
-   so resizing and scroll handling never force synchronous layouts. */
-function pageOffsets(st) {
-  const w = st.viewer.clientWidth * st.zoom;
-  const tops = new Array(st.wraps.length), heights = new Array(st.wraps.length);
-  let y = PDF_PAD_TOP;
-  for (let i = 0; i < st.wraps.length; i++) {
-    const h = Math.round(w * (st.ratios[i] || 1.414));
-    tops[i] = y; heights[i] = h; y += h + PDF_PAGE_GAP;
-  }
-  return { tops, heights, width: w };
-}
-
-/* Set one wrap's size, compensating scrollTop (from cached offsets) when
-   a page above the viewport changes height. */
+/* Set a page wrap's height, compensating scrollTop when pages above the
+   viewport change size — otherwise background ratio fixes jump the view. */
 function setWrapSize(wrap, wCss, hCss) {
   const st = pdfState; if (!st) { wrap.style.height = hCss + "px"; return; }
-  const i = Number(wrap.dataset.page) - 1;
-  const off = st.off || (st.off = pageOffsets(st));
-  if (i >= 0 && i < off.tops.length) {
-    const oldH = off.heights[i];
-    if (off.tops[i] < st.viewer.scrollTop && Math.abs(oldH - hCss) > 1) {
-      st.viewer.scrollTop += hCss - oldH;
-    }
-    const d = hCss - oldH;
-    off.heights[i] = hCss;
-    if (d) for (let j = i + 1; j < off.tops.length; j++) off.tops[j] += d;
+  const v = st.viewer;
+  if (wrap.offsetTop < v.scrollTop && Math.abs(wrap.offsetHeight - hCss) > 1) {
+    v.scrollTop += hCss - wrap.offsetHeight;
   }
   wrap.style.width = wCss + "px";
   wrap.style.height = hCss + "px";
 }
 
-function sizePdfPages() {
+function sizePdfPages(fast) {
   const st = pdfState; if (!st) return;
-  const off = pageOffsets(st);
-  st.off = off;
-  const w = off.width;
-  for (let i = 0; i < st.wraps.length; i++) {
-    st.wraps[i].style.width = w + "px";
-    st.wraps[i].style.height = off.heights[i] + "px";
-  }
+  const w = st.viewer.clientWidth * st.zoom;
+  st.wraps.forEach((wrap, i) => {
+    const h = Math.round(w * (st.ratios[i] || 1.414));
+    if (fast) { wrap.style.width = w + "px"; wrap.style.height = h + "px"; }
+    else setWrapSize(wrap, w, h); // compensates scroll for pages above the view
+  });
 }
 
-function ensurePlaceholder(wrap, no, total) {
-  const cv = wrap.querySelector("canvas.pdf-canvas");
-  if ((cv && cv.width > 0) || wrap.querySelector(".pdf-ph")) return;
-  const ph = document.createElement("div");
-  ph.className = "pdf-ph";
-  ph.textContent = `${no} / ${total}`;
-  wrap.insertBefore(ph, wrap.firstChild);
-}
-
-/* Retention is directional (reading flows one way): full pages are kept
-   for cur-2..cur+5 when moving down (mirrored when moving up), low pages
-   for +/-12, visible pages always, all under the PDF_RETAIN_PX backing
-   budget. Eviction zeroes the permanent canvas backing store (WebKit
-   requires that to release memory) and shows the placeholder again. */
-function evictPdfCanvases() {
-  const st = pdfState; if (!st || !st.rendered.size) return;
-  const dir = st.dir >= 0 ? 1 : -1;
-  const lo = dir > 0 ? st.curPage - 2 : st.curPage - 5;
-  const hi = dir > 0 ? st.curPage + 5 : st.curPage + 2;
-  let total = 0;
-  for (const c of st.rendered.values()) total += c.width * c.height;
-  const farthestFirst = [...st.rendered.entries()]
-    .sort((a, b) => Math.abs(b[0] - st.curPage) - Math.abs(a[0] - st.curPage));
-  for (const [n, c] of farthestFirst) {
-    if (st.visibleSet && st.visibleSet.has(n)) continue;
-    const tier = st.tier.get(n);
-    const px = c.width * c.height;
-    if (total <= PDF_RETAIN_PX && px > 0) {
-      if (tier === "full" && n >= lo && n <= hi) continue;
-      if (tier === "low" && Math.abs(n - st.curPage) <= 8) continue;
-    }
-    try { const t = st.tasks.get(n); if (t) t.cancel(); } catch (e) {}
-    c.width = c.height = 0;
-    st.rendered.delete(n);
-    st.renderedZoom.delete(n);
-    st.tier.delete(n);
-    total -= px;
-    const wrap = st.wraps[n - 1];
-    if (wrap) ensurePlaceholder(wrap, n, st.doc.numPages);
-  }
-}
-
-/* Tiered priority queue. Priorities (lower runs first):
-     0 visible full, 1 visible low (fling), 2 directional full cur+1..+3,
-     3 directional low cur+4..+8 and observer prefetch, 4 opposite low,
-     5/6 idle extension. Low renders rasterize at 0.35x and are upgraded
-     in place when reached. At most 2 concurrent renders share the one
-     pdf.js worker; during a fling full renders are capped at 1 so the
-     fast low pages land first. Stale/out-of-window jobs drop at dequeue. */
-function enqueueRender(no, tier, prio) {
-  const st = pdfState; if (!st) return;
-  if (no < 1 || no > st.doc.numPages) return;
-  tier = tier === "low" ? "low" : "full";
-  prio = prio == null ? 2 : prio;
-  if (st.rendering.has(no)) return;
-  const curTier = st.tier.get(no);
-  if (!st.dirty.has(no)) {
-    if (tier === "low" && (curTier === "low" || curTier === "full")) return;
-    if (tier === "full" && curTier === "full") return;
-  }
-  const qi = st.queue.findIndex((q) => q.no === no);
-  if (qi >= 0) {
-    // A queued full job always beats a low one; a low job is upgraded in
-    // place when a full render is requested for the same page.
-    if (tier === "low" || st.queue[qi].tier === "full") return;
-    st.queue.splice(qi, 1);
-  }
-  st.queue.push({ no, tier, prio, gen: st.gen });
-  pumpRenderQueue();
-}
-function pumpRenderQueue() {
-  const st = pdfState; if (!st) return;
-  while (st.queue.length && st.activeRenders < 2) {
-    st.queue.sort((a, b) => (a.prio - b.prio) || (Math.abs(a.no - st.curPage) - Math.abs(b.no - st.curPage)));
-    const job = st.queue[0];
-    if (st.fling && job.tier === "full" && st.activeFull >= 1) break;
-    st.queue.shift();
-    if (job.gen !== st.gen) continue;
-    const vis = st.visibleSet && st.visibleSet.has(job.no);
-    if (!vis) {
-      if (job.tier === "full") {
-        const lo = st.dir >= 0 ? st.curPage - 2 : st.curPage - 5;
-        const hi = st.dir >= 0 ? st.curPage + 5 : st.curPage + 2;
-        if (job.no < lo || job.no > hi) continue;
-      } else if (Math.abs(job.no - st.curPage) > 8) continue;
-    }
-    st.activeRenders++;
-    if (job.tier === "full") st.activeFull++;
-    renderPdfPage(job.no, job.tier).catch(() => {}).finally(() => {
-      st.activeRenders--;
-      if (job.tier === "full") st.activeFull--;
-      evictPdfCanvases();
-      pumpRenderQueue();
-    });
-  }
-}
-
-/* Pages intersecting the viewport, from cached arithmetic offsets only. */
-function visibleRange(st) {
-  const v = st.viewer;
-  const off = st.off || (st.off = pageOffsets(st));
-  const top = v.scrollTop, bot = top + v.clientHeight;
-  let first = -1, last = -1;
-  for (let i = 0; i < off.tops.length; i++) {
-    if (off.tops[i] < bot && off.tops[i] + off.heights[i] > top) {
-      if (first < 0) first = i + 1;
-      last = i + 1;
-    }
-    if (first >= 0 && off.tops[i] >= bot) break;
-  }
-  if (first < 0) { first = last = st.curPage; }
-  return { first, last };
-}
-function updateVisibleSet(st) {
-  const { first, last } = visibleRange(st);
-  st.visibleSet = new Set();
-  for (let n = first; n <= last; n++) st.visibleSet.add(n);
-}
-
-/* Settle-time pipeline: on scroll/zoom settle, queue visible pages at
-   full sharpness, the next pages in the reading direction at full, then
-   a short low-res tail and a few pages back. While flinging, only low
-   pages are queued so something readable lands immediately wherever the
-   scroll stops; the settle pass upgrades them to full. */
-function pumpAhead() {
-  const st = pdfState; if (!st) return;
-  updateVisibleSet(st);
-  const cur = st.curPage, dir = st.dir >= 0 ? 1 : -1;
-  if (st.fling) {
-    for (const n of st.visibleSet) enqueueRender(n, "low", 1);
-    enqueueRender(cur + dir, "low", 2);
-    enqueueRender(cur + dir * 2, "low", 2);
-    return;
-  }
-  for (const n of st.visibleSet) enqueueRender(n, "full", 0);
-  for (let k = 1; k <= 3; k++) enqueueRender(cur + dir * k, "full", 2);
-  for (let k = 4; k <= 6; k++) enqueueRender(cur + dir * k, "low", 3);
-  for (let k = 1; k <= 2; k++) enqueueRender(cur - dir * k, "low", 4);
-}
-
-/* Idle (500ms without touch, queue drained): extend the ready window
-   further ahead so a steady reader never outruns the renderer. */
-function idleExtend() {
-  const st = pdfState; if (!st || st.fling) return;
-  if (st.idleExtendedFor === st.curPage) return;
-  st.idleExtendedFor = st.curPage;
-  const cur = st.curPage, dir = st.dir >= 0 ? 1 : -1;
-  enqueueRender(cur + dir * 4, "full", 5);
-  enqueueRender(cur + dir * 5, "full", 5);
-  for (let k = 6; k <= 8; k++) enqueueRender(cur + dir * k, "low", 6);
-  for (let k = 3; k <= 8; k++) enqueueRender(cur - dir * k, "low", 6);
-}
-
-/* Debounced settle (150ms): evict, run the priority pipeline, then arm
-   the idle extension. Re-arms itself while work is still draining. */
-function scheduleSharpen(st) {
-  if (!st || pdfState !== st) return;
-  if (st.sharpenTimer) clearTimeout(st.sharpenTimer);
-  if (st.idleTimer) clearTimeout(st.idleTimer);
-  st.sharpenTimer = setTimeout(() => {
-    st.sharpenTimer = null;
-    if (pdfState !== st) return;
-    updateVisibleSet(st);
-    evictPdfCanvases();
-    pumpAhead();
-    st.idleTimer = setTimeout(() => {
-      st.idleTimer = null;
-      if (pdfState !== st || st.fling) return;
-      if (st.queue.length || st.activeRenders) { scheduleSharpen(st); return; }
-      if (Date.now() - (st.lastTouchAt || 0) < 500) { scheduleSharpen(st); return; }
-      idleExtend();
-    }, 500);
-  }, 150);
-}
-
-async function renderPdfPage(no, tier) {
+async function renderPdfPage(no, force) {
   const st = pdfState;
   if (!st || st.rendering.has(no) || no < 1 || no > st.doc.numPages) return;
-  tier = tier === "low" ? "low" : "full";
-  const curTier = st.tier.get(no);
-  if (!st.dirty.has(no)) {
-    if (tier === "low" && (curTier === "low" || curTier === "full")) return;
-    if (tier === "full" && curTier === "full") return;
-  }
-  const gen = st.gen, zoomAtStart = st.zoom;
+  if (!force && st.rendered.has(no)) return;
   st.rendering.add(no);
-  let task = null, page = null, temp = null;
   try {
-    page = await st.doc.getPage(no);
-    if (pdfState !== st || st.gen !== gen) return;
+    const page = await st.doc.getPage(no);
     const vp1 = page.getViewport({ scale: 1 });
-    const ratio = vp1.height / vp1.width;
-    st.ratios[no - 1] = ratio;
+    st.ratios[no - 1] = vp1.height / vp1.width;
+    const zoom = st.zoom;
     const cssW = st.viewer.clientWidth;
-    setWrapSize(st.wraps[no - 1], Math.round(cssW * st.zoom), Math.round(cssW * st.zoom * ratio));
+    setWrapSize(st.wraps[no - 1], Math.round(cssW * zoom), Math.round(cssW * zoom * (vp1.height / vp1.width)));
     const dpr = Math.min(2, window.devicePixelRatio || 1);
-    let scale = st.zoom * dpr * (cssW / vp1.width);
-    let vw = vp1.width * scale, vh = vp1.height * scale;
-    // Cap raster size for iOS canvas limits: shrink uniformly until the
-    // canvas fits side and area ceilings. CSS stretches it to the page
-    // box, so overshoot is blur, never a blank/discarded canvas.
-    const cap = Math.min(
-      PDF_MAX_CANVAS_SIDE / Math.max(1, vw),
-      PDF_MAX_CANVAS_SIDE / Math.max(1, vh),
-      Math.sqrt(PDF_MAX_CANVAS_PX / Math.max(1, vw * vh)));
-    if (cap < 1) scale *= cap;
-    if (tier === "low") scale *= 0.35;
-    const vp = page.getViewport({ scale });
-    // Render into a throwaway canvas, then blit into the wrap's permanent
-    // canvas (resizing it only when the target size differs, with the
-    // draw in the same task so no blank flash is painted). The permanent
-    // canvas under the highlight layer means installs never churn the DOM.
-    const tw = Math.max(1, Math.floor(vp.width)), th = Math.max(1, Math.floor(vp.height));
-    // pdf.js >= 5 paints an OffscreenCanvas inside its renderer worker,
-    // keeping the main thread free for scrolling (3.11 executed every
-    // paint operation here, in chunks, under the reader's finger).
-    // Engines without OffscreenCanvas fall back to a DOM canvas.
-    temp = typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(tw, th) : null;
-    if (!temp) { temp = document.createElement("canvas"); temp.width = tw; temp.height = th; }
-    const prev = st.tasks.get(no);
-    if (prev) { try { prev.cancel(); } catch (e) {} }
-    task = page.render({ canvas: temp, viewport: vp });
-    st.tasks.set(no, task);
-    await task.promise;
-    if (pdfState !== st || st.gen !== gen || st.zoom !== zoomAtStart) return; // stale render: discard
+    const vp = page.getViewport({ scale: zoom * dpr * (cssW / vp1.width) });
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.floor(vp.width);
+    canvas.height = Math.floor(vp.height);
+    await page.render({ canvasContext: canvas.getContext("2d", { alpha: false }), viewport: vp }).promise;
     const wrap = st.wraps[no - 1];
-    if (!wrap) return;
-    const phEl = wrap.querySelector(".pdf-ph");
-    if (phEl) phEl.remove();
-    let canvas = wrap.querySelector("canvas.pdf-canvas");
-    if (!canvas) {
-      canvas = document.createElement("canvas");
-      canvas.className = "pdf-canvas";
-      const layer0 = wrap.querySelector(".hl-layer");
-      if (layer0) wrap.insertBefore(canvas, layer0); else wrap.appendChild(canvas);
-    }
-    if (canvas.width !== temp.width || canvas.height !== temp.height) {
-      canvas.width = temp.width;
-      canvas.height = temp.height;
-    }
-    canvas.getContext("2d").drawImage(temp, 0, 0);
+    const layer = wrap.querySelector(".hl-layer");
+    wrap.replaceChildren(canvas);
+    if (layer) wrap.appendChild(layer); // highlights stay above the page
     st.rendered.set(no, canvas);
-    st.tier.set(no, tier);
-    if (tier === "full") {
-      st.dirty.delete(no);
-      st.renderedZoom.set(no, st.zoom);
+    if (st.dirty) st.dirty.delete(no);
+    // keep memory bounded: drop canvases far from the current page
+    if (st.rendered.size > 16) {
+      for (const [n, c] of st.rendered) {
+        if (Math.abs(n - st.curPage) > 10) { c.parentElement.replaceChildren(); st.rendered.delete(n); }
+      }
     }
-    st.fails.delete(no);
-    evictPdfCanvases();
-  } catch (e) {
-    if (e && (e.name === "RenderingCancelledException" || /RenderingCancelled/i.test(String(e.message || "")))) return;
-    // Back off failed renders instead of retrying on every scroll frame:
-    // after two failures keep the stretched canvas and stop marking dirty.
-    const f = (st.fails.get(no) || 0) + 1;
-    st.fails.set(no, f);
-    if (f >= 2 && tier === "full") st.dirty.delete(no);
-  } finally {
-    st.rendering.delete(no);
-    if (task && st.tasks.get(no) === task) st.tasks.delete(no);
-    if (temp) { temp.width = temp.height = 0; }
-  }
+  } catch (e) { /* a failed page render retries on the next intersection */ }
+  finally { st.rendering.delete(no); }
 }
 
 /* Eased vertical scroll for tap actions (~420ms ease-in-out cubic).
@@ -1891,12 +1542,10 @@ function animateScroll(target) {
 
 function pdfTurn(dir) {
   const st = pdfState; if (!st || !dir) return;
-  const idx = st.curPage - 1 + dir;
-  const target = st.wraps[idx];
+  const target = st.wraps[st.curPage - 1 + dir];
   if (target) {
     snapReadingX();
-    const off = st.off || (st.off = pageOffsets(st));
-    animateScroll((off.tops[idx] != null ? off.tops[idx] : target.offsetTop) - 4);
+    animateScroll(target.offsetTop - 4);
   }
 }
 
@@ -1938,92 +1587,43 @@ function snapReadingX() {
   if (st.viewer.scrollLeft !== target) st.viewer.scrollLeft = target;
 }
 
-/* Commit a new zoom level (pinch release), keeping the content under the
-   anchor point in place. The anchor is captured as (page, fractionX,
-   fractionY) from cached offsets BEFORE resizing, then restored from the
-   new offsets after — margins, padding, and still-approximate placeholder
-   ratios therefore cannot drift the anchor (the old whole-layout scale
-   math drifted ~164px by page 10 at 3x). z0 = zoom before the gesture. */
-function commitZoom(z2, anchorX, anchorY, z0, origin) {
+/* Commit a new zoom level (pinch release / double-tap toggle), keeping the
+   content under the anchor point visually in place. z0 = zoom before. */
+function commitZoom(z2, anchorX, anchorY, z0) {
   const st = pdfState; if (!st) return;
   const v = st.viewer, vr = v.getBoundingClientRect();
   z2 = Math.min(PDF_ZOOM_MAX, Math.max(PDF_ZOOM_MIN, z2));
-  if (Math.abs(z2 - z0) < 0.005) { st.zoom = z2; return; }
-  const ax = anchorX - vr.left, ay = anchorY - vr.top;
-  const locked = v.classList.contains("lock-x");
-  const off = st.off || (st.off = pageOffsets(st));
-  // Content point under the final midpoint. With a pinch preview active
-  // (origin = transform origin in content coords + midpoint travel), solve
-  // through the preview transform: screen = (O - scroll) + (C - O)*s + d.
-  // Without it (dx=dy=0 or no preview) this reduces to scroll + anchor.
   const s = z2 / z0;
-  const offX = locked ? (st.lockSavedX || 0) : v.scrollLeft;
-  const contentX = origin ? origin.ox + (ax + offX - origin.dx - origin.ox) / s : offX + ax;
-  const contentY = origin ? origin.oy + (ay + v.scrollTop - origin.dy - origin.oy) / s : v.scrollTop + ay;
-  let pi = st.curPage - 1;
-  for (let i = 0; i < off.tops.length; i++) {
-    if (contentY >= off.tops[i] && contentY < off.tops[i] + off.heights[i]) { pi = i; break; }
-    if (off.tops[i] > contentY) { pi = Math.max(0, i - 1); break; }
-    pi = i;
-  }
-  const fracY = off.heights[pi] ? Math.min(1, Math.max(0, (contentY - off.tops[pi]) / off.heights[pi])) : 0;
-  const wrapW0 = v.clientWidth * st.zoom;
-  const wrapL0 = wrapW0 < v.clientWidth ? (v.clientWidth - wrapW0) / 2 : 0;
-  const fracX = wrapW0 ? Math.min(1, Math.max(0, (contentX - wrapL0) / wrapW0)) : 0;
-  // Invalidate in-flight and queued renders: they rasterized at the old
-  // zoom and must not install over the resized wraps.
-  st.gen++;
-  for (const t of st.tasks.values()) { try { t.cancel(); } catch (e) {} }
-  st.tasks.clear();
-  st.queue.length = 0;
+  if (Math.abs(s - 1) < 0.005) { st.zoom = z2; return; }
+  const ax = anchorX - vr.left, ay = anchorY - vr.top;
+  const contentY = v.scrollTop + ay;
+  const contentX = v.scrollLeft + ax;
   st.zoom = z2;
   localStorage.setItem("pdfZoom", String(z2));
   // Existing canvases stretch with their page boxes (CSS 100%): the new zoom
-  // appears instantly, then visible pages sharpen at the new resolution.
+  // appears instantly. They are re-rendered at the new resolution page by
+  // page while you read — no blank pause, no full-document scan.
   st.dirty = new Set(st.rendered.keys());
-  for (const n of st.rendered.keys()) st.tier.set(n, "low");
-  sizePdfPages();
-  const off2 = st.off;
-  const wrapW2 = v.clientWidth * z2;
-  const wrapL2 = wrapW2 < v.clientWidth ? (v.clientWidth - wrapW2) / 2 : 0;
-  v.scrollTop = Math.max(0, off2.tops[pi] + fracY * off2.heights[pi] - ay);
-  if (locked) {
-    const newSaved = Math.max(0, wrapL2 + fracX * wrapW2 - ax);
-    st.lockSavedX = newSaved;
-    st.scroller.style.marginLeft = -newSaved + "px";
-    v.scrollLeft = 0;
-  } else {
-    v.scrollLeft = Math.max(0, wrapL2 + fracX * wrapW2 - ax);
-  }
-  renderVisiblePdf(1);
+  sizePdfPages(true);
+  v.scrollTop = contentY * s - ay;
+  if (!pdfLockX()) v.scrollLeft = contentX * s - ax;
+  renderVisiblePdf();
 }
 
-/* Queue sharpening renders around the reading position: pages that are
-   dirty (stretched after a zoom) or not yet rendered. */
+/* Re-render the pages around the reading position (used after zoom commits
+   and while reading to sharpen anything still showing a stretched canvas). */
 function renderVisiblePdf(extra) {
-  pumpAhead();
+  const st = pdfState; if (!st) return;
+  const pad = extra == null ? 2 : extra;
+  const from = Math.max(1, st.curPage - pad), to = Math.min(st.doc.numPages, st.curPage + pad + 1);
+  for (let i = from; i <= to; i++) renderPdfPage(i, true);
 }
 
 $("#backBtn").addEventListener("click", () => {
   if (pdfState) {
-    const st = pdfState;
-    st.gen++;
-    for (const t of st.tasks.values()) { try { t.cancel(); } catch (e) {} }
-    st.tasks.clear();
-    st.queue.length = 0;
-    if (st.sharpenTimer) clearTimeout(st.sharpenTimer);
-    if (st.idleTimer) clearTimeout(st.idleTimer);
-    if (st.observer) st.observer.disconnect();
-    if (st.gestureOff) st.gestureOff();
-    if (st.capture) st.capture.remove();
-    for (const c of st.rendered.values()) { c.width = c.height = 0; }
-    st.rendered.clear();
-    const doc = st.doc;
+    pdfState.observer.disconnect();
+    if (pdfState.capture) pdfState.capture.remove();
     pdfState = null;
-    // Release the pdf.js document/worker resources instead of leaking them
-    // across books (the old close path left renders running on a dead view).
-    if (doc && doc.destroy) doc.destroy().catch(() => {});
-    st.viewer.innerHTML = "";
   }
   $("#hlBar").hidden = true;
   $("#markerBtn").classList.remove("active");
