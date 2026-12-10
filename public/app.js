@@ -2,7 +2,7 @@
 const $ = (s) => document.querySelector(s);
 /* Single asset version: index.html sets window.__READER_V__ before app.js
    runs; sw.js derives its cache name from the ?v= on its own script URL. */
-const APP_VERSION = "v" + (window.__READER_V__ || "34");
+const APP_VERSION = "v" + (window.__READER_V__ || "35");
 
 const FONTS = {
   amiri: "'Amiri', serif",
@@ -42,9 +42,18 @@ async function ensureEpubLibs() {
   await loadScriptOnce("epub", vendorUrl("epub.min.js"));
   if (typeof ePub === "undefined") throw new Error("epub.js did not register (ePub global missing)");
 }
+// pdf.js >= 4 ships ESM only (no classic-script global), so it is loaded
+// with a dynamic import. The module namespace is kept in pdfjsLib and
+// used exactly like the old global (GlobalWorkerOptions, getDocument).
+let pdfjsLib = null;
+let pdfLibPromise = null;
 async function ensurePdfLib() {
-  await loadScriptOnce("pdf", vendorUrl("pdf.min.js"));
-  if (typeof pdfjsLib === "undefined") throw new Error("pdf.js did not register (pdfjsLib global missing)");
+  if (pdfjsLib) return pdfjsLib;
+  if (!pdfLibPromise) {
+    pdfLibPromise = import(vendorUrl("pdf.min.mjs")).then((m) => { pdfjsLib = m; return m; });
+    pdfLibPromise.catch(() => { pdfLibPromise = null; }); // allow retry after a failed load
+  }
+  return pdfLibPromise;
 }
 
 
@@ -1185,7 +1194,7 @@ async function openPdf(id, buf) {
   // project path) and version-matched to the API build. A relative worker
   // that 404s silently demotes pdf.js to a main-thread fake worker, which
   // freezes scrolling — exactly the lag this avoids.
-  pdfjsLib.GlobalWorkerOptions.workerSrc = vendorUrl("pdf.worker.min.js");
+  pdfjsLib.GlobalWorkerOptions.workerSrc = vendorUrl("pdf.worker.min.mjs");
   let doc;
   try { doc = await pdfjsLib.getDocument({ data: buf, canvasMaxAreaInBytes: 67108864 }).promise; }
   catch (e) {
@@ -1336,7 +1345,7 @@ async function openPdf(id, buf) {
       const no = Number(en.target.dataset.page);
       enqueueRender(no, "low", 3);
     }
-  }, { root: viewer, rootMargin: "2500px 0px" });
+  }, { root: viewer, rootMargin: "1200px 0px" });
   st.wraps.forEach((w) => st.observer.observe(w));
 
   // iOS Safari ignores viewport user-scalable=no and touch-action pinch
@@ -1626,7 +1635,7 @@ function evictPdfCanvases() {
     const px = c.width * c.height;
     if (total <= PDF_RETAIN_PX && px > 0) {
       if (tier === "full" && n >= lo && n <= hi) continue;
-      if (tier === "low" && Math.abs(n - st.curPage) <= 12) continue;
+      if (tier === "low" && Math.abs(n - st.curPage) <= 8) continue;
     }
     try { const t = st.tasks.get(n); if (t) t.cancel(); } catch (e) {}
     c.width = c.height = 0;
@@ -1681,7 +1690,7 @@ function pumpRenderQueue() {
         const lo = st.dir >= 0 ? st.curPage - 2 : st.curPage - 5;
         const hi = st.dir >= 0 ? st.curPage + 5 : st.curPage + 2;
         if (job.no < lo || job.no > hi) continue;
-      } else if (Math.abs(job.no - st.curPage) > 12) continue;
+      } else if (Math.abs(job.no - st.curPage) > 8) continue;
     }
     st.activeRenders++;
     if (job.tier === "full") st.activeFull++;
@@ -1733,8 +1742,8 @@ function pumpAhead() {
   }
   for (const n of st.visibleSet) enqueueRender(n, "full", 0);
   for (let k = 1; k <= 3; k++) enqueueRender(cur + dir * k, "full", 2);
-  for (let k = 4; k <= 8; k++) enqueueRender(cur + dir * k, "low", 3);
-  for (let k = 1; k <= 3; k++) enqueueRender(cur - dir * k, "low", 4);
+  for (let k = 4; k <= 6; k++) enqueueRender(cur + dir * k, "low", 3);
+  for (let k = 1; k <= 2; k++) enqueueRender(cur - dir * k, "low", 4);
 }
 
 /* Idle (500ms without touch, queue drained): extend the ready window
@@ -1746,8 +1755,8 @@ function idleExtend() {
   const cur = st.curPage, dir = st.dir >= 0 ? 1 : -1;
   enqueueRender(cur + dir * 4, "full", 5);
   enqueueRender(cur + dir * 5, "full", 5);
-  for (let k = 6; k <= 12; k++) enqueueRender(cur + dir * k, "low", 6);
-  for (let k = 4; k <= 12; k++) enqueueRender(cur - dir * k, "low", 6);
+  for (let k = 6; k <= 8; k++) enqueueRender(cur + dir * k, "low", 6);
+  for (let k = 3; k <= 8; k++) enqueueRender(cur - dir * k, "low", 6);
 }
 
 /* Debounced settle (150ms): evict, run the priority pipeline, then arm
@@ -1809,12 +1818,16 @@ async function renderPdfPage(no, tier) {
     // canvas (resizing it only when the target size differs, with the
     // draw in the same task so no blank flash is painted). The permanent
     // canvas under the highlight layer means installs never churn the DOM.
-    temp = document.createElement("canvas");
-    temp.width = Math.max(1, Math.floor(vp.width));
-    temp.height = Math.max(1, Math.floor(vp.height));
+    const tw = Math.max(1, Math.floor(vp.width)), th = Math.max(1, Math.floor(vp.height));
+    // pdf.js >= 5 paints an OffscreenCanvas inside its renderer worker,
+    // keeping the main thread free for scrolling (3.11 executed every
+    // paint operation here, in chunks, under the reader's finger).
+    // Engines without OffscreenCanvas fall back to a DOM canvas.
+    temp = typeof OffscreenCanvas !== "undefined" ? new OffscreenCanvas(tw, th) : null;
+    if (!temp) { temp = document.createElement("canvas"); temp.width = tw; temp.height = th; }
     const prev = st.tasks.get(no);
     if (prev) { try { prev.cancel(); } catch (e) {} }
-    task = page.render({ canvasContext: temp.getContext("2d", { alpha: false }), viewport: vp });
+    task = page.render({ canvas: temp, viewport: vp });
     st.tasks.set(no, task);
     await task.promise;
     if (pdfState !== st || st.gen !== gen || st.zoom !== zoomAtStart) return; // stale render: discard

@@ -179,6 +179,17 @@ try {
   await sleep(2500);
   const ahead = await page.$$eval(".pdf-page canvas", (els) => els.slice(0, 6).map((c) => c.width));
   check("pdf renders pages ahead of the reading position", ahead.slice(0, 4).every((w) => w > 0), JSON.stringify(ahead));
+  // The canvas must contain real ink, not just have dimensions (guards the
+  // pdf.js v6 ESM/renderer-worker migration against blank-but-sized pages).
+  const ink = await page.evaluate(() => {
+    const c = document.querySelector(".pdf-page canvas");
+    if (!c || !c.width) return 0;
+    const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+    let n = 0;
+    for (let i = 0; i < d.length; i += 16) { if (d[i] < 200 || d[i + 1] < 200 || d[i + 2] < 200) n++; }
+    return n;
+  });
+  check("pdf page actually paints content (not blank)", ink > 200, `ink=${ink}`);
 
   console.log("gestures");
   const top0 = await page.evaluate(() => document.querySelector("#viewer").scrollTop);

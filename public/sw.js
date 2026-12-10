@@ -10,15 +10,15 @@
    activates regardless. Previously one 404 in the atomic addAll() list
    discarded the entire install, silently leaving the app with no
    offline support at all. */
-const V = new URL(self.location.href).searchParams.get("v") || "34";
+const V = new URL(self.location.href).searchParams.get("v") || "35";
 const CACHE = "reader-shell-v" + V;
 const INDEX = `./index.html?v=${V}`;
 const CORE = [INDEX, `./app.js?v=${V}`, `./style.css?v=${V}`];
 const VENDOR = [
   `./vendor/jszip.min.js?v=${V}`,
   `./vendor/epub.min.js?v=${V}`,
-  `./vendor/pdf.min.js?v=${V}`,
-  `./vendor/pdf.worker.min.js?v=${V}`,
+  `./vendor/pdf.min.mjs?v=${V}`,
+  `./vendor/pdf.worker.min.mjs?v=${V}`,
 ];
 
 self.addEventListener("install", (e) => {
