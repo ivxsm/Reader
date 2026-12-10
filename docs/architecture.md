@@ -75,13 +75,15 @@ Files that do not contain presentation forms are returned untouched.
 pdf.js renders pages to canvases inside `.pdf-page` wrappers stacked in a
 scrolling `#viewer`.
 
-- **Lazy rendering**: an `IntersectionObserver` (500px margin) queues pages
-  near the viewport through a 2-wide render queue (nearest first, stale
-  entries skipped). Render tasks are cancellable and generation-guarded, so
-  a zoom commit or close discards superseded rasters instead of installing
-  them. Canvases are capped at iOS limits (4096px side, 16.7M pixels) and
-  retained pages share a ~40M-pixel budget around the current page; eviction
-  zeroes backing stores and never destroys the highlight layer.
+- **Lazy rendering**: an `IntersectionObserver` (margin ≈ one page height,
+  so the next page renders while you read the current one) queues pages
+  through a 2-wide render queue (nearest first, stale entries skipped).
+  Render tasks are cancellable and generation-guarded, so a zoom commit or
+  close discards superseded rasters instead of installing them. Canvases are
+  capped at iOS limits (4096px side, 16.7M pixels) and at 1.6× CSS width
+  (rendering at full device DPR costs 4× the pixels for marginal sharpness);
+  retained pages (current ±3) share a ~40M-pixel budget; eviction zeroes
+  backing stores and never destroys the highlight layer.
 - **Stable geometry**: every wrapper has an explicit width/height derived from
   the page's aspect ratio (`ratios[]`). Ratios are measured during real
   renders only — there is no background sweep over every page. Page offsets

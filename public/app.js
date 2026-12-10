@@ -1132,6 +1132,11 @@ const PDF_STEP_DEFAULT = 85; // % of viewport height per single tap
    layout zoom: pages stretch crisply enough and sharpen within the cap
    instead of rendering blank. Retained canvases share one pixel budget. */
 const PDF_MAX_CANVAS_PX = 16777216, PDF_MAX_CANVAS_SIDE = 4096;
+/* Backing-store resolution cap relative to CSS width: rendering at full
+   device DPR (2x) makes the pdf.js worker paint 4x the pixels of 1x for
+   marginal sharpness. 1.6x keeps text crisp while cutting raster and
+   compositing cost roughly in half on iPad-class screens. */
+const PDF_MAX_BACKING_DPR = 1.6;
 const PDF_RETAIN_PX = 40000000;
 const PDF_PAD_TOP = 10, PDF_PAGE_GAP = 8; // mirrors .pdf-pages/.pdf-page CSS
 let pdfState = null;
@@ -1308,7 +1313,7 @@ async function openPdf(id, buf) {
       const no = Number(en.target.dataset.page);
       enqueueRender(no, st.dirty.has(no));
     }
-  }, { root: viewer, rootMargin: "500px 0px" });
+  }, { root: viewer, rootMargin: `${Math.round(Math.max(viewer.clientHeight, viewer.clientWidth * 1.45))}px 0px` });
   st.wraps.forEach((w) => st.observer.observe(w));
 
   // iOS Safari ignores viewport user-scalable=no and touch-action pinch
@@ -1569,7 +1574,7 @@ function evictPdfCanvases() {
   const farthestFirst = [...st.rendered.entries()]
     .sort((a, b) => Math.abs(b[0] - st.curPage) - Math.abs(a[0] - st.curPage));
   for (const [n, c] of farthestFirst) {
-    const near = Math.abs(n - st.curPage) <= 2;
+    const near = Math.abs(n - st.curPage) <= 3;
     if (near && total <= PDF_RETAIN_PX) continue;
     const px = c.width * c.height;
     const wrap = st.wraps[n - 1];
@@ -1580,7 +1585,7 @@ function evictPdfCanvases() {
     st.renderedZoom.delete(n);
     total -= px;
     if (wrap) ensurePlaceholder(wrap, n, st.doc.numPages);
-    if (total <= PDF_RETAIN_PX && Math.abs(n - st.curPage) <= 2) break;
+    if (total <= PDF_RETAIN_PX && Math.abs(n - st.curPage) <= 3) break;
   }
 }
 
@@ -1600,7 +1605,7 @@ function pumpRenderQueue() {
     st.queue.sort((a, b) => Math.abs(a.no - st.curPage) - Math.abs(b.no - st.curPage));
     const job = st.queue.shift();
     if (job.gen !== st.gen) continue; // superseded by a zoom commit/close
-    if (Math.abs(job.no - st.curPage) > 3 && !job.force) continue; // scrolled far away
+    if (Math.abs(job.no - st.curPage) > 4 && !job.force) continue; // scrolled far away
     st.activeRenders++;
     renderPdfPage(job.no, job.force).catch(() => {}).finally(() => {
       st.activeRenders--;
@@ -1647,7 +1652,8 @@ async function renderPdfPage(no, force) {
     const cap = Math.min(
       PDF_MAX_CANVAS_SIDE / Math.max(1, vw),
       PDF_MAX_CANVAS_SIDE / Math.max(1, vh),
-      Math.sqrt(PDF_MAX_CANVAS_PX / Math.max(1, vw * vh)));
+      Math.sqrt(PDF_MAX_CANVAS_PX / Math.max(1, vw * vh)),
+      (cssW * PDF_MAX_BACKING_DPR) / Math.max(1, vw));
     if (cap < 1) scale *= cap;
     const vp = page.getViewport({ scale });
     const canvas = document.createElement("canvas");
