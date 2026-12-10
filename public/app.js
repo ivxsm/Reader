@@ -1,6 +1,8 @@
 /* Reader settings + library, persisted in Convex via /api. */
 const $ = (s) => document.querySelector(s);
-const APP_VERSION = "v29";
+/* Single asset version: index.html sets window.__READER_V__ before app.js
+   runs; sw.js derives its cache name from the ?v= on its own script URL. */
+const APP_VERSION = "v" + (window.__READER_V__ || "30");
 
 const FONTS = {
   amiri: "'Amiri', serif",
@@ -12,8 +14,38 @@ const FONTS = {
 const THEMES = {
   light: { body: { background: "#f7f3ec", color: "#1f1b16" } },
   sepia: { body: { background: "#f4ecd8", color: "#3b2f22" } },
-  dark: { body: { background: "#121212", color: "#ddd5c7", "!": "important" } },
+  dark: { body: { background: "#121212", color: "#ddd5c7" } },
 };
+
+/* Vendor libraries load lazily, only when a book of that format opens, so
+   the library page pays no parse cost for the other format's engine. */
+const __scripts = new Map();
+function loadScriptOnce(key, src) {
+  if (!__scripts.has(key)) {
+    const p = new Promise((resolve, reject) => {
+      const s = document.createElement("script");
+      s.src = src;
+      s.onload = () => resolve();
+      s.onerror = () => reject(new Error("Failed to load " + src));
+      document.head.appendChild(s);
+    });
+    p.catch(() => __scripts.delete(key)); // allow retry after a failed load
+    __scripts.set(key, p);
+  }
+  return __scripts.get(key);
+}
+function vendorUrl(name) {
+  return new URL(`vendor/${name}?v=${APP_VERSION.slice(1)}`, document.baseURI).href;
+}
+async function ensureEpubLibs() {
+  await loadScriptOnce("jszip", vendorUrl("jszip.min.js"));
+  await loadScriptOnce("epub", vendorUrl("epub.min.js"));
+  if (typeof ePub === "undefined") throw new Error("epub.js did not register (ePub global missing)");
+}
+async function ensurePdfLib() {
+  await loadScriptOnce("pdf", vendorUrl("pdf.min.js"));
+  if (typeof pdfjsLib === "undefined") throw new Error("pdf.js did not register (pdfjsLib global missing)");
+}
 
 let settings = { fontSize: 20, lineHeight: 1.8, fontFamily: "amiri", theme: "sepia" };
 let book = null, rendition = null, currentBookId = null;
@@ -109,8 +141,29 @@ const HL_COLORS = {
 /* SVG fills for EPUB annotations (epub.js draws them inside the section). */
 const EPUB_HL_FILL = { yellow: "#ffe06a", green: "#9ade8a", pink: "#ff9fb6", blue: "#8fc8ff" };
 
+/* A stored CFI can go stale when normalizeEpub rewrites text or repairs
+   the spine. Registering it anyway makes epub.js log "No startContainer
+   found" on every render/resize and can throw inside its attach code, so
+   validate first and prune rows that no longer resolve. */
+function epubCfiValid(row) {
+  try {
+    if (!rendition || !book || !book.spine || !row || !row.cfi) return false;
+    const svc = rendition.epubcfi;
+    if (svc && typeof svc.parse === "function" && !svc.parse(row.cfi)) return false;
+    if (svc && typeof svc.getSpinePos === "function") {
+      const p = svc.getSpinePos(row.cfi);
+      if (p == null || p < 0 || p >= book.spine.length) return false;
+    }
+    return true;
+  } catch (e) { return false; }
+}
 function addEpubAnnotation(row) {
   if (!rendition || !epubState || !row || !row.cfi) return;
+  if (!epubCfiValid(row)) {
+    epubState.anns.delete(row.id);
+    idbDel("highlights", row.id).catch(() => {});
+    return;
+  }
   try {
     rendition.annotations.highlight(
       row.cfi, { id: row.id }, null, "epub-hl",
@@ -195,6 +248,12 @@ function toggleMarker(on) {
     $("#hlBar").hidden = !st.marker;
     $("#hlUndo").disabled = !st.undo.length;
     if (st.marker) st.color = st.color || "yellow";
+    // Reading mode disables text selection in chapter iframes (see
+    // epubCssText) so the iOS callout cannot steal drags/taps; marker
+    // mode re-enables it so highlights can be selected.
+    if (rendition) for (const c of rendition.getContents()) {
+      try { c.document.documentElement.classList.toggle("reader-select", st.marker); } catch (e) {}
+    }
     refreshHlDots();
     return;
   }
@@ -318,41 +377,148 @@ async function repairOpf(zip) {
   if (doc.getElementsByTagName("parsererror").length) return false;
 
   const byName = (name) => Array.from(doc.getElementsByTagName("*")).filter((el) => el.localName === name);
-  const ids = new Set(byName("item").map((el) => el.getAttribute("id")).filter(Boolean));
+  const items = byName("item");
+  const hrefById = new Map();
+  for (const it of items) {
+    const id = it.getAttribute("id"), href = it.getAttribute("href");
+    if (id && href) hrefById.set(id, href);
+  }
+  const present = new Set(Object.keys(zip.files).filter((n) => !zip.files[n].dir));
+  const fileAbsent = (href) => {
+    const r = resolveZipPath(opfPath, href);
+    return r != null && !present.has(r);
+  };
   let dropped = 0;
+  const liveRefs = new Set();
   for (const ref of byName("itemref")) {
     const idref = ref.getAttribute("idref");
-    if (!idref || !ids.has(idref)) { ref.parentNode.removeChild(ref); dropped++; }
+    const href = idref ? hrefById.get(idref) : null;
+    if (!idref || !href || fileAbsent(href)) { ref.parentNode.removeChild(ref); dropped++; }
+    else liveRefs.add(idref);
+  }
+  // Manifest entries (nav, fonts, images) pointing at files that are not in
+  // the zip make epub.js log and 404 on every section render. Drop the ones
+  // no surviving spine entry references; spine entries were handled above.
+  for (const it of items) {
+    const id = it.getAttribute("id"), href = it.getAttribute("href");
+    if (id && href && !liveRefs.has(id) && fileAbsent(href)) {
+      it.parentNode.removeChild(it); dropped++;
+    }
   }
   if (!dropped) return false;
   zip.file(opfPath, new XMLSerializer().serializeToString(doc));
   return true;
 }
 
-/* Rewrite every text node of every XHTML file in the epub if needed.
-   Returns the original buffer untouched when nothing looks broken. */
+/* Resolve a zip-relative reference against the file containing it.
+   Returns null for empty/fragment-only references. */
+function resolveZipPath(fromName, ref) {
+  if (ref == null) return null;
+  let r = String(ref).trim().split(/[?#]/)[0];
+  if (!r) return null;
+  try { r = decodeURIComponent(r); } catch (e) { /* keep raw */ }
+  const base = fromName && fromName.includes("/") ? fromName.slice(0, fromName.lastIndexOf("/") + 1) : "";
+  const out = [];
+  for (const p of (base + r).split("/")) {
+    if (p === "" || p === ".") continue;
+    if (p === "..") out.pop();
+    else out.push(p);
+  }
+  return out.join("/");
+}
+function refAbsent(fromName, ref, present) {
+  if (ref == null) return false;
+  const r = String(ref).trim();
+  if (!r || r.startsWith("#") || /^(https?:|data:|blob:|mailto:|javascript:|\/\/)/i.test(r)) return false;
+  const resolved = resolveZipPath(fromName, r);
+  return resolved != null && resolved !== "" && !present.has(resolved);
+}
+
+/* Real-world chapters frequently use HTML named entities (&nbsp; and
+   friends) that XML parsers reject outright, leaving epub.js with a
+   parsererror document instead of the chapter. Replace every named
+   entity outside the XML five with its numeric character reference. */
+const XML_ENTITIES = new Set(["amp", "lt", "gt", "quot", "apos"]);
+let __entityTa = null;
+function sanitizeXmlEntities(text) {
+  if (!text.includes("&")) return text;
+  return text.replace(/&([A-Za-z][A-Za-z0-9]+);/g, (m, name) => {
+    if (XML_ENTITIES.has(name)) return m;
+    if (!__entityTa) __entityTa = document.createElement("textarea");
+    __entityTa.innerHTML = m;
+    const decoded = __entityTa.value;
+    if (!decoded || decoded === m) return "";
+    return [...decoded].map((c) => "&#" + c.codePointAt(0) + ";").join("");
+  });
+}
+function fixCssUrls(text, fromName, present) {
+  return text.replace(/url\(\s*(['"]?)([^)'"]+)\1\s*\)/g, (m, q, u) =>
+    refAbsent(fromName, u, present) ? "url(data:,)" : m);
+}
+
+/* Remove references to files that are not in the zip from a parsed chapter
+   document, so epub.js never logs/fetches them per section. Returns true
+   when anything changed. */
+function stripAbsentRefs(doc, fromName, present) {
+  let touched = false;
+  const killAttr = (el, attr) => {
+    const v = el.getAttribute(attr);
+    if (v && refAbsent(fromName, v, present)) { el.removeAttribute(attr); touched = true; }
+  };
+  for (const el of doc.querySelectorAll("link[href], script[src]")) {
+    const v = el.getAttribute("href") || el.getAttribute("src");
+    if (v && refAbsent(fromName, v, present)) { el.remove(); touched = true; }
+  }
+  for (const el of doc.querySelectorAll("img[src], source[src], video[src], audio[src], embed[src], iframe[src], a[href], image[href], image[xlink\\:href]")) {
+    killAttr(el, "src"); killAttr(el, "href"); killAttr(el, "xlink:href");
+  }
+  for (const el of doc.querySelectorAll("style")) {
+    const fixed = fixCssUrls(el.textContent || "", fromName, present);
+    if (fixed !== el.textContent) { el.textContent = fixed; touched = true; }
+  }
+  return touched;
+}
+
+/* Repair every XHTML file in the epub that needs it. Each file is handled
+   in isolation: one unparseable chapter must never discard the OPF repair
+   or the fixes already applied to other chapters. Returns the original
+   buffer untouched when nothing looks broken. */
 async function normalizeEpub(buf) {
   if (typeof JSZip === "undefined") return buf;
   const zip = await JSZip.loadAsync(buf);
-  let changed = await repairOpf(zip);
-  const names = Object.keys(zip.files).filter((n) => /\.(xhtml|html|htm)$/i.test(n));
+  let changed = false;
+  try { changed = await repairOpf(zip); } catch (e) { /* keep the rest of the pass */ }
+  const present = new Set(Object.keys(zip.files).filter((n) => !zip.files[n].dir));
+  const names = Object.keys(zip.files).filter((n) => /\.(xhtml|html|htm)$/i.test(n) && !zip.files[n].dir);
   for (const name of names) {
-    const file = zip.file(name);
-    if (!file) continue;
-    const text = await file.async("string");
-    if (!PRES_FORMS.test(text)) continue;
-    const doc = new DOMParser().parseFromString(text, "application/xhtml+xml");
-    if (doc.querySelector("parsererror")) continue;
-    const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
-    let node, touched = false;
-    while ((node = walker.nextNode())) {
-      const fixed = fixVisualOrder(node.nodeValue);
-      if (fixed !== node.nodeValue) { node.nodeValue = fixed; touched = true; }
-    }
-    if (touched) {
-      zip.file(name, new XMLSerializer().serializeToString(doc));
-      changed = true;
-    }
+    try {
+      const file = zip.file(name);
+      if (!file) continue;
+      const orig = await file.async("string");
+      let text = sanitizeXmlEntities(orig);
+      let doc = new DOMParser().parseFromString(text, "application/xhtml+xml");
+      const broken = !doc.body || (doc.documentElement && doc.documentElement.localName === "parsererror") || !!doc.querySelector("parsererror");
+      if (!broken) {
+        let touched = stripAbsentRefs(doc, name, present);
+        if (PRES_FORMS.test(text)) {
+          const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT);
+          let node;
+          while ((node = walker.nextNode())) {
+            const fixed = fixVisualOrder(node.nodeValue);
+            if (fixed !== node.nodeValue) { node.nodeValue = fixed; touched = true; }
+          }
+        }
+        if (touched) text = new XMLSerializer().serializeToString(doc);
+      }
+      if (text !== orig) { zip.file(name, text); changed = true; }
+    } catch (e) { /* one bad chapter never discards the other repairs */ }
+  }
+  for (const name of Object.keys(zip.files).filter((n) => /\.css$/i.test(n) && !zip.files[n].dir)) {
+    try {
+      const orig = await zip.file(name).async("string");
+      const fixed = fixCssUrls(orig, name, present);
+      if (fixed !== orig) { zip.file(name, fixed); changed = true; }
+    } catch (e) { /* ignore a single unreadable stylesheet */ }
   }
   if (!changed) return buf;
   return zip.generateAsync({ type: "arraybuffer", mimeType: "application/epub+zip" });
@@ -386,11 +552,15 @@ function renderSettings() {
 function epubCssText() {
   const s = settings.fontSize, lh = settings.lineHeight;
   const fam = FONTS[settings.fontFamily] || FONTS.amiri;
+  const th = (THEMES[settings.theme] || THEMES.sepia).body;
   const size = (n) => Math.round(s * n) + "px";
   const text = "body p, body div, body li, body td, body th, body blockquote, body section, body article, body figcaption, body dt, body dd";
   const inline = "body span, body a, body em, body strong, body b, body i, body u, body font";
   return [
-    `html, body { font-family: ${fam} !important; font-size: ${s}px !important; line-height: ${lh} !important; touch-action: pan-y; }`,
+    `html, body { font-family: ${fam} !important; font-size: ${s}px !important; line-height: ${lh} !important; touch-action: none; -webkit-touch-callout: none; background: ${th.background} !important; color: ${th.color} !important; }`,
+    `html:not(.reader-select) body { -webkit-user-select: none; user-select: none; }`,
+    `html.reader-select body { -webkit-user-select: text; user-select: text; }`,
+    `html.reader-select { touch-action: pan-y; }`,
     `${text} { font-family: ${fam} !important; font-size: ${s}px !important; line-height: ${lh} !important; }`,
     `body h1 { font-size: ${size(1.8)} !important; line-height: ${lh} !important; }`,
     `body h2 { font-size: ${size(1.5)} !important; line-height: ${lh} !important; }`,
@@ -411,7 +581,8 @@ function applyEpubCss(doc) {
     st.id = "reader-epub-css";
     doc.head.appendChild(st); // last, so it wins ties against book CSS
   }
-  st.textContent = epubCssText();
+  const css = epubCssText();
+  if (st.textContent !== css) st.textContent = css;
 }
 
 function applyToRendition() {
@@ -420,12 +591,10 @@ function applyToRendition() {
   // text must not leave the reader looking at earlier content.
   const box = document.querySelector("#viewer .epub-container");
   const h0 = box && box.scrollHeight, t0 = box && box.scrollTop;
-  // Priority (3rd arg) so future chapters get !important inline styles on
-  // body too — the injected stylesheet below handles the text elements.
-  rendition.themes.override("font-size", `${settings.fontSize}px`, true);
-  rendition.themes.override("line-height", `${settings.lineHeight}`, true);
-  rendition.themes.font(FONTS[settings.fontFamily] || FONTS.amiri);
-  rendition.themes.select(settings.theme);
+  // All styling (size, family, line-height, theme colors) lives in the
+  // injected stylesheet. epub.js themes.select()/override() append fresh
+  // rules on every call and leaked duplicates per settings click, so they
+  // are deliberately not used here anymore.
   for (const c of rendition.getContents()) applyEpubCss(c.document);
   if (box && h0 > 0 && box.scrollHeight !== h0) box.scrollTop = t0 * (box.scrollHeight / h0);
 }
@@ -507,7 +676,7 @@ $("#fileInput").addEventListener("change", async (e) => {
   for (const file of e.target.files) {
     const title = file.name.replace(/\.(epub|pdf)$/i, "");
     try { await LocalStore.add(file, title); }
-    catch (err) { alert(String(err.message || err)); }
+    catch (err) { alert(String((err && err.message) || err || "Unknown error")); }
   }
   e.target.value = "";
   renderLibrary();
@@ -532,8 +701,9 @@ async function openBook(id) {
   viewerClass(false);
   const head = new Uint8Array(buf.slice(0, 5));
   if (String.fromCharCode.apply(null, head) === "%PDF-") return openPdf(id, buf);
-  if (typeof ePub === "undefined") {
-    $("#viewer").innerHTML = `<div class="loading error">تعذر تحميل مكتبة epub.js من الشبكة</div>`;
+  try { await ensureEpubLibs(); }
+  catch (e) {
+    $("#viewer").innerHTML = `<div class="loading error">تعذر تحميل مكتبة epub.js<br/>${esc(String((e && e.message) || e))}</div>`;
     return;
   }
   try { buf = await normalizeEpub(buf); } catch (e) { /* keep the original file */ }
@@ -580,10 +750,9 @@ async function openBook(id) {
     allowScriptedContent: false,
     direction: rtl ? "rtl" : "ltr",
   });
-  // Register themes once here: registerRules() appends fresh CSS rules on
-  // every call, so re-registering from applyToRendition() (every settings
-  // click) leaked duplicate rules into each chapter iframe.
-  for (const [name, rules] of Object.entries(THEMES)) rendition.themes.register(name, rules);
+  // No epub.js theme registration: applyToRendition() injects one
+  // stylesheet per chapter with !important, which cannot leak rules and
+  // wins against book CSS (see epubCssText).
   applyToRendition();
 
   const { title } = (await LocalStore.list()).find((b) => b.id === id) || {};
@@ -608,7 +777,11 @@ async function openBook(id) {
     const box = epubBox(); if (!box) return;
     const z = epubState.zoom;
     box.style.transformOrigin = "0 0";
-    box.style.transform = z.s === 1 && !z.x && !z.y ? "" : `translate(${z.x}px, ${z.y}px) scale(${z.s})`;
+    const zoomed = !(z.s === 1 && !z.x && !z.y);
+    box.style.transform = zoomed ? `translate(${z.x}px, ${z.y}px) scale(${z.s})` : "";
+    // Permanent will-change promotes the scroller to its own layer even at
+    // scale 1, which degrades iOS momentum scrolling. Hint only while zoomed.
+    box.style.willChange = zoomed ? "transform" : "";
   };
   const clampZoom = () => {
     const z = epubState.zoom, w = viewer.clientWidth, h = viewer.clientHeight;
@@ -661,6 +834,32 @@ async function openBook(id) {
 
   const bindGestures = (doc, inFrame) => {
     let start = null, last = null, pinch = null, mode = null, startAt = 0;
+    let moved = false, dragOwned = false, lastScrollSeen = 0, velY = 0, velT = 0, momRaf = null;
+    let lastTap = { t: 0, x: 0, y: 0 };
+    const TAP_MS = 500;
+    const slop = () => Math.max(12, Math.round(viewer.clientWidth * 0.02));
+    const cancelMomentum = () => { if (momRaf) cancelAnimationFrame(momRaf); momRaf = null; };
+    const startMomentum = (v) => {
+      cancelMomentum();
+      const box = epubBox();
+      if (!box || !v || epubState.zoom.s !== 1 || epubState.marker || pdfState) return;
+      let vv = v;
+      const step = () => {
+        momRaf = null;
+        if (!rendition || pdfState || Math.abs(vv) < 0.04) return;
+        const b = epubBox(); if (!b) return;
+        b.scrollTop += vv * 16;
+        vv *= 0.9;
+        momRaf = requestAnimationFrame(step);
+      };
+      momRaf = requestAnimationFrame(step);
+    };
+    const fireTap = (clientX, clientY) => {
+      const now = Date.now();
+      if (now - lastTap.t < 400 && Math.hypot(clientX - lastTap.x, clientY - lastTap.y) < 24) return;
+      lastTap = { t: now, x: clientX, y: clientY };
+      tapAt(toViewer(clientX, clientY).x);
+    };
 
     // The iframe is scaled by pinch zoom, so map iframe coordinates back
     // into the viewer before testing tap zones.
@@ -676,15 +875,17 @@ async function openBook(id) {
 
     doc.addEventListener("touchstart", (e) => {
       if (!rendition || pdfState) return;
+      cancelMomentum();
       if (e.touches.length === 2) {
-        start = last = null; mode = "pinch";
+        start = last = null; mode = "pinch"; moved = true;
         pinch = { d0: dist(e.touches[0], e.touches[1]), s0: epubState.zoom.s };
         return;
       }
-      pinch = null; mode = null;
+      pinch = null; mode = null; moved = false; dragOwned = false; velY = 0; velT = 0;
       const t = e.touches[0];
       start = last = { x: t.clientX, y: t.clientY };
       startAt = Date.now();
+      const b0 = epubBox(); lastScrollSeen = b0 ? b0.scrollTop : 0;
     }, { passive: true });
 
     doc.addEventListener("touchmove", (e) => {
@@ -706,25 +907,62 @@ async function openBook(id) {
       const dx = t.clientX - start.x, dy = t.clientY - start.y;
       if (epubState.zoom.s > 1) {
         // Zoomed in: one finger pans the page instead of turning it.
-        if (e.cancelable) e.preventDefault(); mode = "pan";
+        if (e.cancelable) e.preventDefault(); mode = "pan"; moved = true;
         epubState.zoom.x += t.clientX - last.x;
         epubState.zoom.y += t.clientY - last.y;
         last = { x: t.clientX, y: t.clientY };
         clampZoom(); applyZoom();
         return;
       }
-      // Vertical drags are left alone: touch-action: pan-y (injected CSS)
-      // lets the browser natively scroll the continuous container, like
-      // the PDF reader. Horizontal drags must not be taken over as
-      // scrolls, or touchend never arrives and swipes are dropped.
-      if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy)) { if (e.cancelable) e.preventDefault(); mode = "swipe"; }
+      // Vertical drag: drive the container from JS. The chapter iframe is
+      // non-scrollable (scrolling=no, overflow hidden), and WebKit/iOS does
+      // not latch a touch-scroll started inside it to the parent container,
+      // so native scrolling (touch-action: pan-y) silently does nothing on
+      // iPad even though it works in Chrome. Skipped in marker mode so text
+      // selection for highlights keeps working natively.
+      if (!epubState.marker && mode !== "swipe" &&
+          Math.abs(dy) > slop() && Math.abs(dy) >= Math.abs(dx)) mode = "drag";
+      if (mode === "drag") {
+        // Drive from JS unless the browser claimed the gesture AND is
+        // actually scrolling the box natively (scrollTop changed since the
+        // last move). Chrome latching without scrolling — and iOS never
+        // latching across the iframe — both leave scrollTop unchanged, in
+        // which case JS drive is the only thing that moves the page.
+        const owned = e.cancelable;
+        if (owned) e.preventDefault();
+        moved = true;
+        const box = epubBox();
+        const ddy = t.clientY - last.y;
+        if (box && ddy) {
+          const browserScrolling = !owned && box.scrollTop !== lastScrollSeen;
+          if (!browserScrolling) {
+            box.scrollTop -= ddy;
+            dragOwned = true;
+            const now = performance.now();
+            if (velT && now > velT) {
+              const v = -ddy / Math.max(1, now - velT); // px/ms of scrollTop
+              velY = velY * 0.7 + v * 0.3;
+            }
+            velT = now;
+          } else {
+            dragOwned = false;
+          }
+          lastScrollSeen = box.scrollTop;
+        }
+        last = { x: t.clientX, y: t.clientY };
+        return;
+      }
+      // Horizontal drags must not be taken over as scrolls, or touchend
+      // never arrives and swipes are dropped.
+      if (Math.abs(dx) > 12 && Math.abs(dx) > Math.abs(dy)) { if (e.cancelable) e.preventDefault(); mode = "swipe"; moved = true; }
     }, { passive: false });
 
     doc.addEventListener("touchend", (e) => {
       if (!rendition || pdfState) return;
-      const wasPinch = mode === "pinch", wasPan = mode === "pan";
+      const wasPinch = mode === "pinch", wasPan = mode === "pan", wasDrag = mode === "drag";
+      const wasOwned = dragOwned, didMove = moved, endVel = velY;
       const s0 = start;
-      start = last = pinch = null; mode = null;
+      start = last = pinch = null; mode = null; moved = false; dragOwned = false; velY = 0; velT = 0;
       if (wasPinch || wasPan || !s0) return;
       const t = e.changedTouches[0];
       const dx = t.clientX - s0.x, dy = t.clientY - s0.y;
@@ -733,13 +971,23 @@ async function openBook(id) {
         const c = contentsOf(doc);
         if (c && selectionRange(doc)) { addEpubHlFrom(c); return; }
       }
+      // A JS-driven drag ended: carry its velocity into momentum scrolling.
+      // (When the browser claimed the gesture natively, its own momentum
+      // already applies, so nothing to do.)
+      if (wasDrag) { if (wasOwned) startMomentum(endVel); return; }
       if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy) * 1.2) { turn(dx < 0 ? 1 : -1); return; }
-      // A tap must be short as well as unmoved (same rule as the PDF
-      // reader); a held touch is a selection/long-press, not a tap.
-      if (Math.abs(dx) < 12 && Math.abs(dy) < 12 && Date.now() - startAt <= 350) tapAt(toViewer(t.clientX, t.clientY).x);
+      // A tap must be short as well as unmoved; a held touch is a
+      // selection/long-press, not a tap. The moved flag (set as soon as any
+      // drag/pan/swipe engages) is more reliable than end distance alone,
+      // because a slow drift-and-return still ends near the start point.
+      if (!didMove && Math.abs(dx) < slop() && Math.abs(dy) < slop() && Date.now() - startAt <= TAP_MS) {
+        fireTap(t.clientX, t.clientY);
+      }
     }, { passive: true });
 
-    doc.addEventListener("touchcancel", () => { start = last = pinch = null; mode = null; }, { passive: true });
+    doc.addEventListener("touchcancel", () => {
+      start = last = pinch = null; mode = null; moved = false; dragOwned = false; velY = 0; velT = 0;
+    }, { passive: true });
 
     // Desktop wheel: forward manually and suppress the native scroll —
     // Chrome otherwise scrolls the ancestor container itself *in
@@ -752,19 +1000,25 @@ async function openBook(id) {
       box.scrollTop += e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
     }, { passive: false });
 
-    // Desktop: drag to turn pages, drag-select still marks text.
+    // Desktop: drag to turn pages, drag-select still marks text. This also
+    // doubles as the tap fallback for iOS, which fires compatibility mouse
+    // events after a tap whose touchend was cancelled into a scroll or
+    // selection gesture; fireTap dedupes against the touchend tap.
     let down = null;
-    doc.addEventListener("mousedown", (e) => { down = { x: e.clientX, y: e.clientY }; }, { passive: true });
+    doc.addEventListener("mousedown", (e) => { down = { x: e.clientX, y: e.clientY, t: Date.now() }; }, { passive: true });
     doc.addEventListener("mouseup", (e) => {
       if (!rendition || pdfState) return;
       if (inFrame && epubState.marker) {
         const c = contentsOf(doc);
-        if (c && selectionRange(doc)) { addEpubHlFrom(c); return; }
+        if (c && selectionRange(doc)) { addEpubHlFrom(c); down = null; return; }
       }
       if (!down) return;
-      const dx = e.clientX - down.x, dy = e.clientY - down.y;
+      const dx = e.clientX - down.x, dy = e.clientY - down.y, dur = Date.now() - down.t;
       down = null;
-      if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy) * 1.2) turn(dx < 0 ? 1 : -1);
+      if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy) * 1.2) { turn(dx < 0 ? 1 : -1); return; }
+      if (!epubState.marker && Math.abs(dx) < slop() && Math.abs(dy) < slop() && dur <= TAP_MS) {
+        fireTap(e.clientX, e.clientY);
+      }
     }, { passive: true });
   };
 
@@ -793,7 +1047,14 @@ async function openBook(id) {
   rendition.on("rendered", () => {
     for (const c of rendition.getContents()) {
       applyEpubCss(c.document);
-      if (!c._gestures) { c._gestures = true; bindGestures(c.document, true); }
+      // Guard on the document, not the Contents wrapper: if epub.js swaps
+      // the document under a reused Contents, a wrapper flag would silently
+      // leave the new document without gesture listeners.
+      const d = c.document;
+      if (d && !d.__readerGestures) {
+        try { d.__readerGestures = true; bindGestures(d, true); } catch (e) {}
+        try { d.documentElement.classList.toggle("reader-select", !!(epubState && epubState.marker)); } catch (e) {}
+      }
     }
     applyZoom();
   });
@@ -815,7 +1076,8 @@ async function openBook(id) {
     return !!body.textContent.trim() || !!body.querySelector("img, image, svg, video, audio, canvas");
   });
   for (let i = 0; i < 3 && !showsContent(); i++) {
-    if (rendition.location && rendition.location.start.index >= book.spine.length - 1) break;
+    const loc0 = rendition.location;
+    if (!loc0 || !loc0.start || loc0.start.index >= book.spine.length - 1) break;
     await rendition.next().catch(() => {});
   }
 
@@ -827,6 +1089,7 @@ async function openBook(id) {
   } catch (e) { /* highlights are optional */ }
 
   rendition.on("relocated", (loc) => {
+    if (!loc || !loc.start) return;
     // In scrolled flow the container's own scroll fraction is the honest
     // progress (the paginated formula from spine position + displayed
     // page stalls well short of 100% because the last section can never
@@ -839,10 +1102,12 @@ async function openBook(id) {
       pct = Math.min(100, Math.round(Math.max(0, box.scrollTop / max) * 100));
     } else {
       const d = loc.start.displayed || { page: 1, total: 1 };
-      const frac = (loc.start.index + (d.page - 1) / d.total) / book.spine.length;
-      pct = Math.min(100, Math.round(Math.max(0, frac) * 100));
+      const pg = Math.min(d.page || 1, d.total || 1);
+      const frac = (loc.start.index + (pg - 1) / Math.max(1, d.total)) / book.spine.length;
+      pct = Math.min(100, Math.round(Math.max(0, Math.min(1, frac)) * 100));
     }
     $("#percent").textContent = pct + "%";
+    if (!loc.start.cfi) return;
     localStorage.setItem(`pos:${id}`, JSON.stringify({ cfi: loc.start.cfi, percent: pct }));
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
@@ -862,6 +1127,13 @@ async function openBook(id) {
 
 const PDF_ZOOM_MIN = 0.7, PDF_ZOOM_MAX = 3;
 const PDF_STEP_DEFAULT = 85; // % of viewport height per single tap
+/* Raster budgets. iOS Safari refuses/discards canvases over 16.7M pixels
+   (4096x4096 class limits), so raster scale is capped independently of the
+   layout zoom: pages stretch crisply enough and sharpen within the cap
+   instead of rendering blank. Retained canvases share one pixel budget. */
+const PDF_MAX_CANVAS_PX = 16777216, PDF_MAX_CANVAS_SIDE = 4096;
+const PDF_RETAIN_PX = 40000000;
+const PDF_PAD_TOP = 10, PDF_PAGE_GAP = 8; // mirrors .pdf-pages/.pdf-page CSS
 let pdfState = null;
 
 function viewerClass(pdf) {
@@ -882,12 +1154,17 @@ function pdfStep() {
 }
 
 async function openPdf(id, buf) {
-  if (typeof pdfjsLib === "undefined") {
-    $("#viewer").innerHTML = `<div class="loading error">تعذر تحميل مكتبة pdf.js من الشبكة</div>`;
+  try { await ensurePdfLib(); }
+  catch (e) {
+    $("#viewer").innerHTML = `<div class="loading error">تعذر تحميل مكتبة pdf.js<br/>${esc(String((e && e.message) || e))}</div>`;
     return;
   }
   viewerClass(true);
-  pdfjsLib.GlobalWorkerOptions.workerSrc = "vendor/pdf.worker.min.js";
+  // Absolute URL against the document base: subpath-proof (GitHub Pages
+  // project path) and version-matched to the API build. A relative worker
+  // that 404s silently demotes pdf.js to a main-thread fake worker, which
+  // freezes scrolling — exactly the lag this avoids.
+  pdfjsLib.GlobalWorkerOptions.workerSrc = vendorUrl("pdf.worker.min.js");
   let doc;
   try { doc = await pdfjsLib.getDocument({ data: buf }).promise; }
   catch (e) {
@@ -911,7 +1188,10 @@ async function openPdf(id, buf) {
 
   const zoom = Math.min(PDF_ZOOM_MAX, Math.max(PDF_ZOOM_MIN, parseFloat(localStorage.getItem("pdfZoom")) || 1));
   const st = { id, doc, viewer, scroller, wraps: [], ratios: new Array(doc.numPages).fill(null),
-               rendered: new Map(), rendering: new Set(), zoom, curPage: startPage, observer: null,
+               rendered: new Map(), renderedZoom: new Map(), rendering: new Set(),
+               tasks: new Map(), queue: [], activeRenders: 0, gen: 0,
+               dirty: new Set(), fails: new Map(), off: null, sharpenTimer: null, gestureOff: null,
+               zoom, curPage: startPage, observer: null,
                marker: false, color: localStorage.getItem("hlColor") || "yellow",
                hlByPage: new Map(), capture: null, undo: [] };
   pdfState = st;
@@ -1023,35 +1303,38 @@ async function openPdf(id, buf) {
   }).catch(() => {});
 
   st.observer = new IntersectionObserver((entries) => {
-    for (const en of entries) if (en.isIntersecting) renderPdfPage(Number(en.target.dataset.page));
-  }, { root: viewer, rootMargin: "1500px 0px" });
+    for (const en of entries) {
+      if (!en.isIntersecting) continue;
+      const no = Number(en.target.dataset.page);
+      enqueueRender(no, st.dirty.has(no));
+    }
+  }, { root: viewer, rootMargin: "500px 0px" });
   st.wraps.forEach((w) => st.observer.observe(w));
 
+  // iOS Safari ignores viewport user-scalable=no and touch-action pinch
+  // suppression is unreliable there, so block the native gesture zoom
+  // while the PDF reader is open and let our pinch handling own zoom.
+  const gestureGuard = (e) => { if (pdfState === st) e.preventDefault(); };
+  document.addEventListener("gesturestart", gestureGuard);
+  document.addEventListener("gesturechange", gestureGuard);
+  st.gestureOff = () => {
+    document.removeEventListener("gesturestart", gestureGuard);
+    document.removeEventListener("gesturechange", gestureGuard);
+  };
+
   sizePdfPages();
-  // jump to the saved page once the first pages have real heights
+  // Jump to the saved page using cached arithmetic offsets (no layout reads).
   requestAnimationFrame(() => {
-    const w = st.wraps[startPage - 1];
-    if (startPage > 1 && w) viewer.scrollTop = w.offsetTop - 4;
+    if (pdfState !== st) return;
+    if (startPage > 1 && st.off) viewer.scrollTop = Math.max(0, st.off.tops[startPage - 1] - 4);
     snapReadingX();
   });
 
-  // Compute every page's real aspect ratio in the background so placeholder
-  // heights stop shifting while you scroll (the source of scroll jank).
-  let ratioCursor = 0;
-  const computeRatios = async () => {
-    if (pdfState !== st) return;
-    const end = Math.min(st.doc.numPages, ratioCursor + 20);
-    for (; ratioCursor < end; ratioCursor++) {
-      if (st.ratios[ratioCursor] != null) continue;
-      try {
-        const pg = await st.doc.getPage(ratioCursor + 1);
-        const vp = pg.getViewport({ scale: 1 });
-        st.ratios[ratioCursor] = vp.height / vp.width;
-      } catch (e) { st.ratios[ratioCursor] = 1.414; }
-    }
-    if (pdfState === st) { sizePdfPages(); if (ratioCursor < st.doc.numPages) setTimeout(computeRatios, 60); }
-  };
-  computeRatios();
+  // Page aspect ratios are measured during real renders (renderPdfPage)
+  // only. The previous background sweep called getPage() for every page
+  // and resized the whole document per batch, competing with rendering
+  // and causing scroll jank; unvisited pages keep the 1.414 placeholder
+  // until they are actually approached.
 
   // Touch zones: left 37.5% = tap to advance lines / double-tap = next page;
   // right 37.5% = same backwards; middle 25% is a dead zone (used for the
@@ -1059,7 +1342,7 @@ async function openPdf(id, buf) {
   // browser's native scroll handles it and no tap action fires, so you can
   // swipe-scroll freely from anywhere on the screen.
   const TAP_SLOP = 12, TAP_MS = 350;
-  let tx = 0, ty = 0, tTime = 0, multi = false, pinch = null;
+  let tx = 0, ty = 0, tTime = 0, multi = false, pinch = null, pendingPinch = null;
   const tapZone = (clientX) => {
     const x = clientX - viewer.getBoundingClientRect().left, w = viewer.clientWidth;
     return x < w * 0.375 ? 1 : x > w * 0.625 ? -1 : 0; // 1=forward(left, RTL), 0=middle
@@ -1072,24 +1355,33 @@ async function openPdf(id, buf) {
       const sr = scroller.getBoundingClientRect();
       const mx = (a.clientX + b.clientX) / 2, my = (a.clientY + b.clientY) / 2;
       pinch = { d0: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) || 1,
-                z0: st.zoom, mx, my, ax: mx - sr.left, ay: my - sr.top, z: st.zoom };
+                z0: st.zoom, mx, my, mx0: mx, my0: my, ax: mx - sr.left, ay: my - sr.top, z: st.zoom };
       scroller.style.transformOrigin = `${pinch.ax}px ${pinch.ay}px`;
+      scroller.style.willChange = "transform";
       return;
     }
     if (e.touches.length > 1) { multi = true; return; }
     multi = false;
+    pendingPinch = null;
     cancelAnim(); // user grabbed the screen — stop any running tap animation
     tx = e.touches[0].clientX; ty = e.touches[0].clientY; tTime = Date.now();
   }, { passive: true });
   scroller.addEventListener("touchmove", (e) => {
     if (pinch && e.touches.length === 2) {
+      if (e.cancelable) e.preventDefault();
       const [a, b] = [e.touches[0], e.touches[1]];
       const d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) || 1;
       pinch.z = Math.min(PDF_ZOOM_MAX, Math.max(PDF_ZOOM_MIN, pinch.z0 * d / pinch.d0));
-      scroller.style.transform = `scale(${pinch.z / pinch.z0})`; // live preview, no re-render
+      // Track the moving midpoint: translate the preview by the midpoint
+      // travel so content stays under the fingers during the gesture
+      // instead of sliding (the old scale-only preview pinned the start
+      // point and drifted by (s-1)*travel).
+      pinch.mx = (a.clientX + b.clientX) / 2;
+      pinch.my = (a.clientY + b.clientY) / 2;
+      scroller.style.transform = `translate(${pinch.mx - pinch.mx0}px, ${pinch.my - pinch.my0}px) scale(${pinch.z / pinch.z0})`;
       return;
     }
-  }, { passive: true });
+  }, { passive: false });
   // While locked, cancel horizontal-dominant swipes before the browser pans —
   // otherwise a fast fling drags the page sideways for a frame and the pin
   // snaps it back (visible jerk).
@@ -1100,13 +1392,47 @@ async function openPdf(id, buf) {
   }, { passive: false });
   scroller.addEventListener("contextmenu", (e) => e.preventDefault());
   let lastTap = { t: 0, side: 0, timer: null };
+  const clearPinchPreview = () => {
+    scroller.style.transform = "";
+    scroller.style.transformOrigin = "";
+    scroller.style.willChange = "";
+  };
+  scroller.addEventListener("touchcancel", () => {
+    // Safari can cancel the gesture (native zoom/scroll takeover). Drop
+    // the preview without committing instead of leaving stuck transforms.
+    if (pinch) { clearPinchPreview(); pinch = null; }
+    pendingPinch = null;
+    multi = false;
+  }, { passive: true });
   scroller.addEventListener("touchend", (e) => {
-    if (pinch && e.touches.length < 2) {
-      // pinch released: commit the final zoom at the anchor
-      scroller.style.transform = "";
-      const p = pinch; pinch = null;
-      commitZoom(p.z, p.mx, p.my, p.z0);
+    if (pinch && e.touches.length === 1) {
+      // One finger lifted. Browsers fire one touchend per finger, so this
+      // is usually just release sequencing: stash the pinch as pending and
+      // hand the remaining finger to normal panning from its position. If
+      // it lifts again without really panning, the pending zoom commits
+      // below; a real one-finger pan discards it.
+      pendingPinch = pinch;
+      clearPinchPreview();
+      pinch = null; multi = false;
+      const t = e.touches[0];
+      tx = t.clientX; ty = t.clientY; tTime = Date.now();
       return;
+    }
+    if (pinch && e.touches.length === 0) {
+      // pinch released: commit the final zoom at the final midpoint
+      clearPinchPreview();
+      const p = pinch; pinch = null;
+      commitZoom(p.z, p.mx, p.my, p.z0, { ox: p.ax, oy: p.ay, dx: p.mx - p.mx0, dy: p.my - p.my0 });
+      return;
+    }
+    if (pendingPinch && e.touches.length === 0) {
+      const p = pendingPinch; pendingPinch = null;
+      const t = e.changedTouches[0];
+      if (Math.hypot(t.clientX - tx, t.clientY - ty) < 40) {
+        commitZoom(p.z, p.mx, p.my, p.z0, { ox: p.ax, oy: p.ay, dx: p.mx - p.mx0, dy: p.my - p.my0 });
+        return;
+      }
+      // otherwise the remaining finger really panned: drop the stale zoom
     }
     if (multi) return;
     const t = e.changedTouches[0];
@@ -1150,13 +1476,24 @@ async function openPdf(id, buf) {
       }
       const mid = viewer.scrollTop + viewer.clientHeight / 2;
       let no = st.curPage;
-      for (let i = 0; i < st.wraps.length; i++) {
-        const w = st.wraps[i];
-        if (mid >= w.offsetTop && mid < w.offsetTop + w.offsetHeight) { no = i + 1; break; }
+      // Binary search over cached arithmetic offsets: zero layout reads
+      // per scroll frame (the old offsetTop loop forced synchronous
+      // layouts for every page on every frame).
+      const off = st.off || (st.off = pageOffsets(st));
+      let lo = 0, hi = off.tops.length - 1;
+      while (lo <= hi) {
+        const m = (lo + hi) >> 1;
+        if (mid < off.tops[m]) hi = m - 1;
+        else if (mid >= off.tops[m] + off.heights[m]) lo = m + 1;
+        else { no = m + 1; break; }
       }
-      if (st.dirty && st.dirty.size) renderVisiblePdf(1); // sharpen near pages
+      if (no === st.curPage && lo > hi) no = Math.min(st.doc.numPages, Math.max(1, hi + 1));
+      // Sharpening is debounced to scroll end instead of forcing renders
+      // on every scroll frame while any page is dirty.
+      if (st.dirty.size) scheduleSharpen(st);
       if (no !== st.curPage) {
         st.curPage = no;
+        evictPdfCanvases();
         $("#percent").textContent = `${no} / ${st.doc.numPages}`;
         clearTimeout(saveTimer);
         saveTimer = setTimeout(() => {
@@ -1169,60 +1506,188 @@ async function openPdf(id, buf) {
   $("#percent").textContent = `${startPage} / ${doc.numPages}`;
 }
 
-/* Set a page wrap's height, compensating scrollTop when pages above the
-   viewport change size — otherwise background ratio fixes jump the view. */
+/* Page geometry is computed arithmetically from cached ratios, the
+   scroller padding, and the per-page bottom margin — no offsetTop reads,
+   so resizing and scroll handling never force synchronous layouts. */
+function pageOffsets(st) {
+  const w = st.viewer.clientWidth * st.zoom;
+  const tops = new Array(st.wraps.length), heights = new Array(st.wraps.length);
+  let y = PDF_PAD_TOP;
+  for (let i = 0; i < st.wraps.length; i++) {
+    const h = Math.round(w * (st.ratios[i] || 1.414));
+    tops[i] = y; heights[i] = h; y += h + PDF_PAGE_GAP;
+  }
+  return { tops, heights, width: w };
+}
+
+/* Set one wrap's size, compensating scrollTop (from cached offsets) when
+   a page above the viewport changes height. */
 function setWrapSize(wrap, wCss, hCss) {
   const st = pdfState; if (!st) { wrap.style.height = hCss + "px"; return; }
-  const v = st.viewer;
-  if (wrap.offsetTop < v.scrollTop && Math.abs(wrap.offsetHeight - hCss) > 1) {
-    v.scrollTop += hCss - wrap.offsetHeight;
+  const i = Number(wrap.dataset.page) - 1;
+  const off = st.off || (st.off = pageOffsets(st));
+  if (i >= 0 && i < off.tops.length) {
+    const oldH = off.heights[i];
+    if (off.tops[i] < st.viewer.scrollTop && Math.abs(oldH - hCss) > 1) {
+      st.viewer.scrollTop += hCss - oldH;
+    }
+    const d = hCss - oldH;
+    off.heights[i] = hCss;
+    if (d) for (let j = i + 1; j < off.tops.length; j++) off.tops[j] += d;
   }
   wrap.style.width = wCss + "px";
   wrap.style.height = hCss + "px";
 }
 
-function sizePdfPages(fast) {
+function sizePdfPages() {
   const st = pdfState; if (!st) return;
-  const w = st.viewer.clientWidth * st.zoom;
-  st.wraps.forEach((wrap, i) => {
-    const h = Math.round(w * (st.ratios[i] || 1.414));
-    if (fast) { wrap.style.width = w + "px"; wrap.style.height = h + "px"; }
-    else setWrapSize(wrap, w, h); // compensates scroll for pages above the view
-  });
+  const off = pageOffsets(st);
+  st.off = off;
+  const w = off.width;
+  for (let i = 0; i < st.wraps.length; i++) {
+    st.wraps[i].style.width = w + "px";
+    st.wraps[i].style.height = off.heights[i] + "px";
+  }
+}
+
+function ensurePlaceholder(wrap, no, total) {
+  if (wrap.querySelector("canvas") || wrap.querySelector(".pdf-ph")) return;
+  const ph = document.createElement("div");
+  ph.className = "pdf-ph";
+  ph.textContent = `${no} / ${total}`;
+  wrap.insertBefore(ph, wrap.firstChild);
+}
+
+/* Keep at most the current page ±2 rendered, and their total backing
+   store under PDF_RETAIN_PX. Eviction removes only the canvas (never the
+   highlight layer) and zeroes its backing store, which WebKit requires
+   to actually release the memory. */
+function evictPdfCanvases() {
+  const st = pdfState; if (!st || !st.rendered.size) return;
+  let total = 0;
+  for (const c of st.rendered.values()) total += c.width * c.height;
+  const farthestFirst = [...st.rendered.entries()]
+    .sort((a, b) => Math.abs(b[0] - st.curPage) - Math.abs(a[0] - st.curPage));
+  for (const [n, c] of farthestFirst) {
+    const near = Math.abs(n - st.curPage) <= 2;
+    if (near && total <= PDF_RETAIN_PX) continue;
+    const px = c.width * c.height;
+    const wrap = st.wraps[n - 1];
+    try { const t = st.tasks.get(n); if (t) t.cancel(); } catch (e) {}
+    c.width = c.height = 0;
+    if (c.parentElement === wrap) c.remove();
+    st.rendered.delete(n);
+    st.renderedZoom.delete(n);
+    total -= px;
+    if (wrap) ensurePlaceholder(wrap, n, st.doc.numPages);
+    if (total <= PDF_RETAIN_PX && Math.abs(n - st.curPage) <= 2) break;
+  }
+}
+
+/* Bounded render queue: at most 2 concurrent renders (they share the one
+   pdf.js worker), nearest page first, stale entries dropped at dequeue. */
+function enqueueRender(no, force) {
+  const st = pdfState; if (!st) return;
+  if (st.rendering.has(no)) return;
+  if (st.queue.some((q) => q.no === no)) return;
+  if (!force && st.rendered.has(no) && !st.dirty.has(no)) return;
+  st.queue.push({ no, force: !!force, gen: st.gen });
+  pumpRenderQueue();
+}
+function pumpRenderQueue() {
+  const st = pdfState; if (!st) return;
+  while (st.activeRenders < 2 && st.queue.length) {
+    st.queue.sort((a, b) => Math.abs(a.no - st.curPage) - Math.abs(b.no - st.curPage));
+    const job = st.queue.shift();
+    if (job.gen !== st.gen) continue; // superseded by a zoom commit/close
+    if (Math.abs(job.no - st.curPage) > 3 && !job.force) continue; // scrolled far away
+    st.activeRenders++;
+    renderPdfPage(job.no, job.force).catch(() => {}).finally(() => {
+      st.activeRenders--;
+      evictPdfCanvases();
+      pumpRenderQueue();
+    });
+  }
+}
+
+/* Debounced sharpening after scroll/zoom settles (instead of forcing
+   renders on every scroll frame while pages are dirty). */
+function scheduleSharpen(st) {
+  if (!st || pdfState !== st) return;
+  if (st.sharpenTimer) clearTimeout(st.sharpenTimer);
+  st.sharpenTimer = setTimeout(() => {
+    st.sharpenTimer = null;
+    if (pdfState !== st) return;
+    evictPdfCanvases();
+    renderVisiblePdf(1);
+  }, 150);
 }
 
 async function renderPdfPage(no, force) {
   const st = pdfState;
   if (!st || st.rendering.has(no) || no < 1 || no > st.doc.numPages) return;
-  if (!force && st.rendered.has(no)) return;
+  if (!force && st.rendered.has(no) && !st.dirty.has(no)) return;
+  const gen = st.gen, zoomAtStart = st.zoom;
   st.rendering.add(no);
+  let task = null, page = null;
   try {
-    const page = await st.doc.getPage(no);
+    page = await st.doc.getPage(no);
+    if (pdfState !== st || st.gen !== gen) return;
     const vp1 = page.getViewport({ scale: 1 });
-    st.ratios[no - 1] = vp1.height / vp1.width;
-    const zoom = st.zoom;
+    const ratio = vp1.height / vp1.width;
+    st.ratios[no - 1] = ratio;
     const cssW = st.viewer.clientWidth;
-    setWrapSize(st.wraps[no - 1], Math.round(cssW * zoom), Math.round(cssW * zoom * (vp1.height / vp1.width)));
+    setWrapSize(st.wraps[no - 1], Math.round(cssW * st.zoom), Math.round(cssW * st.zoom * ratio));
     const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const vp = page.getViewport({ scale: zoom * dpr * (cssW / vp1.width) });
+    let scale = st.zoom * dpr * (cssW / vp1.width);
+    let vw = vp1.width * scale, vh = vp1.height * scale;
+    // Cap raster size for iOS canvas limits: shrink uniformly until the
+    // canvas fits side and area ceilings. CSS stretches it to the page
+    // box, so overshoot is blur, never a blank/discarded canvas.
+    const cap = Math.min(
+      PDF_MAX_CANVAS_SIDE / Math.max(1, vw),
+      PDF_MAX_CANVAS_SIDE / Math.max(1, vh),
+      Math.sqrt(PDF_MAX_CANVAS_PX / Math.max(1, vw * vh)));
+    if (cap < 1) scale *= cap;
+    const vp = page.getViewport({ scale });
     const canvas = document.createElement("canvas");
-    canvas.width = Math.floor(vp.width);
-    canvas.height = Math.floor(vp.height);
-    await page.render({ canvasContext: canvas.getContext("2d", { alpha: false }), viewport: vp }).promise;
-    const wrap = st.wraps[no - 1];
-    const layer = wrap.querySelector(".hl-layer");
-    wrap.replaceChildren(canvas);
-    if (layer) wrap.appendChild(layer); // highlights stay above the page
-    st.rendered.set(no, canvas);
-    if (st.dirty) st.dirty.delete(no);
-    // keep memory bounded: drop canvases far from the current page
-    if (st.rendered.size > 16) {
-      for (const [n, c] of st.rendered) {
-        if (Math.abs(n - st.curPage) > 10) { c.parentElement.replaceChildren(); st.rendered.delete(n); }
-      }
+    canvas.width = Math.max(1, Math.floor(vp.width));
+    canvas.height = Math.max(1, Math.floor(vp.height));
+    const prev = st.tasks.get(no);
+    if (prev) { try { prev.cancel(); } catch (e) {} }
+    task = page.render({ canvasContext: canvas.getContext("2d", { alpha: false }), viewport: vp });
+    st.tasks.set(no, task);
+    await task.promise;
+    if (pdfState !== st || st.gen !== gen || st.zoom !== zoomAtStart) {
+      canvas.width = canvas.height = 0;
+      return; // stale render: discard, keep the page dirty for a fresh one
     }
-  } catch (e) { /* a failed page render retries on the next intersection */ }
-  finally { st.rendering.delete(no); }
+    const wrap = st.wraps[no - 1];
+    if (!wrap) { canvas.width = canvas.height = 0; return; }
+    let layer = wrap.querySelector(".hl-layer");
+    if (!layer) { layer = document.createElement("div"); layer.className = "hl-layer"; }
+    if (!wrap.querySelector(".hl-layer")) wrap.appendChild(layer);
+    const ph = wrap.querySelector(".pdf-ph");
+    if (ph) ph.remove();
+    const old = st.rendered.get(no);
+    if (old && old !== canvas) { old.width = old.height = 0; old.remove(); }
+    wrap.replaceChildren(canvas, layer); // canvas under, highlight layer over
+    st.rendered.set(no, canvas);
+    st.renderedZoom.set(no, st.zoom);
+    st.dirty.delete(no);
+    st.fails.delete(no);
+    evictPdfCanvases();
+  } catch (e) {
+    if (e && (e.name === "RenderingCancelledException" || /RenderingCancelled/i.test(String(e.message || "")))) return;
+    // Back off failed renders instead of retrying on every scroll frame:
+    // after two failures keep the stretched canvas and stop marking dirty.
+    const f = (st.fails.get(no) || 0) + 1;
+    st.fails.set(no, f);
+    if (f >= 2) st.dirty.delete(no);
+  } finally {
+    st.rendering.delete(no);
+    if (task && st.tasks.get(no) === task) st.tasks.delete(no);
+  }
 }
 
 /* Eased vertical scroll for tap actions (~420ms ease-in-out cubic).
@@ -1247,10 +1712,12 @@ function animateScroll(target) {
 
 function pdfTurn(dir) {
   const st = pdfState; if (!st || !dir) return;
-  const target = st.wraps[st.curPage - 1 + dir];
+  const idx = st.curPage - 1 + dir;
+  const target = st.wraps[idx];
   if (target) {
     snapReadingX();
-    animateScroll(target.offsetTop - 4);
+    const off = st.off || (st.off = pageOffsets(st));
+    animateScroll((off.tops[idx] != null ? off.tops[idx] : target.offsetTop) - 4);
   }
 }
 
@@ -1292,43 +1759,93 @@ function snapReadingX() {
   if (st.viewer.scrollLeft !== target) st.viewer.scrollLeft = target;
 }
 
-/* Commit a new zoom level (pinch release / double-tap toggle), keeping the
-   content under the anchor point visually in place. z0 = zoom before. */
-function commitZoom(z2, anchorX, anchorY, z0) {
+/* Commit a new zoom level (pinch release), keeping the content under the
+   anchor point in place. The anchor is captured as (page, fractionX,
+   fractionY) from cached offsets BEFORE resizing, then restored from the
+   new offsets after — margins, padding, and still-approximate placeholder
+   ratios therefore cannot drift the anchor (the old whole-layout scale
+   math drifted ~164px by page 10 at 3x). z0 = zoom before the gesture. */
+function commitZoom(z2, anchorX, anchorY, z0, origin) {
   const st = pdfState; if (!st) return;
   const v = st.viewer, vr = v.getBoundingClientRect();
   z2 = Math.min(PDF_ZOOM_MAX, Math.max(PDF_ZOOM_MIN, z2));
-  const s = z2 / z0;
-  if (Math.abs(s - 1) < 0.005) { st.zoom = z2; return; }
+  if (Math.abs(z2 - z0) < 0.005) { st.zoom = z2; return; }
   const ax = anchorX - vr.left, ay = anchorY - vr.top;
-  const contentY = v.scrollTop + ay;
-  const contentX = v.scrollLeft + ax;
+  const locked = v.classList.contains("lock-x");
+  const off = st.off || (st.off = pageOffsets(st));
+  // Content point under the final midpoint. With a pinch preview active
+  // (origin = transform origin in content coords + midpoint travel), solve
+  // through the preview transform: screen = (O - scroll) + (C - O)*s + d.
+  // Without it (dx=dy=0 or no preview) this reduces to scroll + anchor.
+  const s = z2 / z0;
+  const offX = locked ? (st.lockSavedX || 0) : v.scrollLeft;
+  const contentX = origin ? origin.ox + (ax + offX - origin.dx - origin.ox) / s : offX + ax;
+  const contentY = origin ? origin.oy + (ay + v.scrollTop - origin.dy - origin.oy) / s : v.scrollTop + ay;
+  let pi = st.curPage - 1;
+  for (let i = 0; i < off.tops.length; i++) {
+    if (contentY >= off.tops[i] && contentY < off.tops[i] + off.heights[i]) { pi = i; break; }
+    if (off.tops[i] > contentY) { pi = Math.max(0, i - 1); break; }
+    pi = i;
+  }
+  const fracY = off.heights[pi] ? Math.min(1, Math.max(0, (contentY - off.tops[pi]) / off.heights[pi])) : 0;
+  const wrapW0 = v.clientWidth * st.zoom;
+  const wrapL0 = wrapW0 < v.clientWidth ? (v.clientWidth - wrapW0) / 2 : 0;
+  const fracX = wrapW0 ? Math.min(1, Math.max(0, (contentX - wrapL0) / wrapW0)) : 0;
+  // Invalidate in-flight and queued renders: they rasterized at the old
+  // zoom and must not install over the resized wraps.
+  st.gen++;
+  for (const t of st.tasks.values()) { try { t.cancel(); } catch (e) {} }
+  st.tasks.clear();
+  st.queue.length = 0;
   st.zoom = z2;
   localStorage.setItem("pdfZoom", String(z2));
   // Existing canvases stretch with their page boxes (CSS 100%): the new zoom
-  // appears instantly. They are re-rendered at the new resolution page by
-  // page while you read — no blank pause, no full-document scan.
+  // appears instantly, then visible pages sharpen at the new resolution.
   st.dirty = new Set(st.rendered.keys());
-  sizePdfPages(true);
-  v.scrollTop = contentY * s - ay;
-  if (!pdfLockX()) v.scrollLeft = contentX * s - ax;
-  renderVisiblePdf();
+  sizePdfPages();
+  const off2 = st.off;
+  const wrapW2 = v.clientWidth * z2;
+  const wrapL2 = wrapW2 < v.clientWidth ? (v.clientWidth - wrapW2) / 2 : 0;
+  v.scrollTop = Math.max(0, off2.tops[pi] + fracY * off2.heights[pi] - ay);
+  if (locked) {
+    const newSaved = Math.max(0, wrapL2 + fracX * wrapW2 - ax);
+    st.lockSavedX = newSaved;
+    st.scroller.style.marginLeft = -newSaved + "px";
+    v.scrollLeft = 0;
+  } else {
+    v.scrollLeft = Math.max(0, wrapL2 + fracX * wrapW2 - ax);
+  }
+  renderVisiblePdf(1);
 }
 
-/* Re-render the pages around the reading position (used after zoom commits
-   and while reading to sharpen anything still showing a stretched canvas). */
+/* Queue sharpening renders around the reading position: pages that are
+   dirty (stretched after a zoom) or not yet rendered. */
 function renderVisiblePdf(extra) {
   const st = pdfState; if (!st) return;
-  const pad = extra == null ? 2 : extra;
-  const from = Math.max(1, st.curPage - pad), to = Math.min(st.doc.numPages, st.curPage + pad + 1);
-  for (let i = from; i <= to; i++) renderPdfPage(i, true);
+  const pad = extra == null ? 1 : extra;
+  const from = Math.max(1, st.curPage - pad), to = Math.min(st.doc.numPages, st.curPage + pad);
+  for (let i = from; i <= to; i++) enqueueRender(i, st.dirty.has(i));
 }
 
 $("#backBtn").addEventListener("click", () => {
   if (pdfState) {
-    pdfState.observer.disconnect();
-    if (pdfState.capture) pdfState.capture.remove();
+    const st = pdfState;
+    st.gen++;
+    for (const t of st.tasks.values()) { try { t.cancel(); } catch (e) {} }
+    st.tasks.clear();
+    st.queue.length = 0;
+    if (st.sharpenTimer) clearTimeout(st.sharpenTimer);
+    if (st.observer) st.observer.disconnect();
+    if (st.gestureOff) st.gestureOff();
+    if (st.capture) st.capture.remove();
+    for (const c of st.rendered.values()) { c.width = c.height = 0; }
+    st.rendered.clear();
+    const doc = st.doc;
     pdfState = null;
+    // Release the pdf.js document/worker resources instead of leaking them
+    // across books (the old close path left renders running on a dead view).
+    if (doc && doc.destroy) doc.destroy().catch(() => {});
+    st.viewer.innerHTML = "";
   }
   $("#hlBar").hidden = true;
   $("#markerBtn").classList.remove("active");

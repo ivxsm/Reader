@@ -54,8 +54,9 @@ button { font-family: inherit; color: inherit; background: none; border: none; c
 .book-title { flex: 1; text-align: center; font-size: 15px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #viewer { flex: 1; overflow: hidden; position: relative; }
 /* EPUB scrolled flow: epub.js makes this the scrolling container;
-   pinch-zoom scales it (see app.js applyZoom). */
-#viewer .epub-container { transform-origin: 0 0; will-change: transform; -webkit-overflow-scrolling: touch; }
+   pinch-zoom scales it (see app.js applyZoom, which sets will-change
+   only while actually zoomed). */
+#viewer .epub-container { transform-origin: 0 0; -webkit-overflow-scrolling: touch; touch-action: pan-y; }
 #viewer .loading { text-align: center; color: var(--muted); margin-top: 18vh; font-size: 15px; }
 #viewer .loading.error { color: #b3402a; line-height: 1.8; }
 .reader-footer {
@@ -70,7 +71,7 @@ button { font-family: inherit; color: inherit; background: none; border: none; c
 /* ===== PDF mode ===== */
 /* direction:ltr so horizontal scrollLeft math is standard; pages are images */
 #viewer.pdf { overflow: auto; direction: ltr; -webkit-overflow-scrolling: touch; }
-.pdf-pages { padding: 10px 0 30px; }
+.pdf-pages { padding: 10px 0 30px; touch-action: pan-x pan-y; }
 .pdf-page {
   position: relative; margin: 0 auto 8px; background: #fff;
   box-shadow: 0 1px 5px rgba(0,0,0,.18);
@@ -84,7 +85,9 @@ button { font-family: inherit; color: inherit; background: none; border: none; c
 }
 [data-theme="dark"] { --pdf-filter: invert(1) hue-rotate(180deg) brightness(.92) contrast(1.05); }
 [data-theme="sepia"] { --pdf-filter: sepia(.38) saturate(.85) brightness(.98); }
-.pdf-page canvas { will-change: transform; backface-visibility: hidden; }
+/* No will-change/backface-visibility on canvases: promoting every
+   retained page to its own GPU layer multiplies compositing cost while
+   scrolling. The pinch preview hints will-change on .pdf-pages only. */
 /* Hard horizontal lock: no horizontal scroll range exists at all (the
    position is preserved by offsetting the page content, see setLockX) */
 #viewer.pdf.lock-x { overflow-x: hidden; touch-action: pan-y; }
@@ -150,3 +153,13 @@ button { font-family: inherit; color: inherit; background: none; border: none; c
 .hl-undo { font-size: 14px; font-weight: 600; color: var(--accent); padding: 4px 10px; }
 .hl-undo:disabled { opacity: .35; }
 #settingsBtn svg { display: block; }
+
+/* Service worker registration failure notice (shown only on failure) */
+.sw-badge {
+  position: fixed; z-index: 20; inset-inline: 12px; bottom: calc(env(safe-area-inset-bottom, 0px) + 12px);
+  display: flex; align-items: center; gap: 10px;
+  background: var(--card); color: var(--fg); border: 1px solid var(--line);
+  border-radius: 12px; padding: 10px 14px; font-size: 13px;
+  box-shadow: 0 6px 24px rgba(0,0,0,.18);
+}
+.sw-badge button { font-size: 16px; padding: 4px 8px; }

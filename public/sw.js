@@ -1,18 +1,36 @@
 /* Offline shell cache: the app (html/js/css/vendor) works with no network.
-   Books, progress and highlights live in IndexedDB, never here. */
-const CACHE = "reader-shell-v29";
-const SHELL = [
-  "./index.html?v=29",
-  "./app.js?v=29",
-  "./style.css?v=29",
-  "./vendor/jszip.min.js",
-  "./vendor/epub.min.js",
-  "./vendor/pdf.min.js",
-  "./vendor/pdf.worker.min.js",
+   Books, progress and highlights live in IndexedDB, never here.
+
+   The asset version is derived from the ?v= on this script's own URL
+   (index.html registers sw.js?v=<VERSION>), so the cache name and every
+   precached URL stay in sync with the page by construction.
+
+   Install is deliberately non-atomic: the core shell is precached, vendor
+   libraries are best-effort (each logged on failure), and the worker
+   activates regardless. Previously one 404 in the atomic addAll() list
+   discarded the entire install, silently leaving the app with no
+   offline support at all. */
+const V = new URL(self.location.href).searchParams.get("v") || "30";
+const CACHE = "reader-shell-v" + V;
+const INDEX = `./index.html?v=${V}`;
+const CORE = [INDEX, `./app.js?v=${V}`, `./style.css?v=${V}`];
+const VENDOR = [
+  `./vendor/jszip.min.js?v=${V}`,
+  `./vendor/epub.min.js?v=${V}`,
+  `./vendor/pdf.min.js?v=${V}`,
+  `./vendor/pdf.worker.min.js?v=${V}`,
 ];
 
 self.addEventListener("install", (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil((async () => {
+    const c = await caches.open(CACHE);
+    await c.addAll(CORE).catch((err) => console.warn("[sw] core precache failed", err));
+    const results = await Promise.allSettled(VENDOR.map((u) => c.add(u)));
+    results.forEach((r, i) => {
+      if (r.status === "rejected") console.warn("[sw] precache skipped", VENDOR[i], r.reason);
+    });
+    await self.skipWaiting();
+  })());
 });
 
 self.addEventListener("activate", (e) => {
@@ -30,7 +48,7 @@ self.addEventListener("fetch", (e) => {
       const net = fetch(e.request).then((res) => {
         if (res.ok) caches.open(CACHE).then((c) => c.put(e.request, res.clone()));
         return res;
-      }).catch(() => hit || caches.match("./index.html?v=29"));
+      }).catch(() => hit || caches.match(INDEX));
       return hit || net;
     })
   );

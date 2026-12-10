@@ -54,6 +54,13 @@ try {
   console.log("library");
   check("app boots with an empty local library", await page.evaluate(() => !!document.querySelector("#bookList .empty")));
   check("version badge rendered", /\d/.test(await page.$eval("#ver", (e) => e.textContent)));
+  check("asset version is single-sourced (__READER_V__ matches tags)",
+    await page.evaluate(() => {
+      const v = window.__READER_V__;
+      return !!v
+        && document.querySelector('link[rel="stylesheet"]').href.includes("v=" + v)
+        && document.querySelector('#ver').textContent === "v" + v;
+    }));
 
   console.log("epub");
   await (await page.$("#fileInput")).uploadFile(EPUB_PATH);
@@ -77,13 +84,27 @@ try {
   // vertical drag must natively scroll the continuous container (the
   // paginated flow this replaced ignored vertical drags entirely)
   const epubTop = () => page.$eval("#viewer .epub-container", (e) => e.scrollTop);
+  // After the tap above the book sits near the end (a tap advances a full
+  // viewport), so drag finger-down first: there is guaranteed room upward.
   const etop0 = await epubTop();
-  await drag(195, 600, 195, 200);
-  const etop1 = await epubTop();
-  check("epub vertical drag scrolls the page", etop1 > etop0 + 150, `${Math.round(etop0)} -> ${Math.round(etop1)}`);
   await drag(195, 200, 195, 600);
+  const etop1 = await epubTop();
+  check("epub vertical drag scrolls the page", etop1 < etop0 - 150, `${Math.round(etop0)} -> ${Math.round(etop1)}`);
+  await drag(195, 600, 195, 200);
   const etop2 = await epubTop();
-  check("epub vertical drag back up scrolls back", etop2 < etop1 - 150, `${Math.round(etop1)} -> ${Math.round(etop2)}`);
+  check("epub vertical drag back down scrolls back", etop2 > etop1 + 150, `${Math.round(etop1)} -> ${Math.round(etop2)}`);
+
+  // iPad-size viewport: a vertical drag starting on chapter text inside
+  // the epub iframe must scroll (WebKit does not latch iframe touch
+  // scrolls to the parent, so the app drives the container itself).
+  await page.setViewport({ width: 820, height: 1180, isMobile: true, hasTouch: true, deviceScaleFactor: 2 });
+  await sleep(600);
+  const ipadTop0 = await epubTop();
+  await drag(410, 700, 410, 300);
+  const ipadTop1 = await epubTop();
+  check("epub vertical drag scrolls on an iPad-size viewport", ipadTop1 > ipadTop0 + 150, `${Math.round(ipadTop0)} -> ${Math.round(ipadTop1)}`);
+  await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
+  await sleep(600);
 
   // two-finger pinch over the same iframe scales the epub container
   const pinch = async (cx, cy, from, to) => {
@@ -177,6 +198,17 @@ try {
   await sleep(2000);
   const w1 = await page.evaluate(() => Math.round(document.querySelector(".pdf-page").getBoundingClientRect().width));
   check("pinch zooms the page", w1 > w0 + 20, `${w0} -> ${w1}`);
+
+  // Raster budgets: iOS discards canvases over ~16.7M pixels, and a
+  // retained set of full-res pages exhausts memory. After zooming, every
+  // live canvas must fit the caps and the retained total stay bounded.
+  await sleep(1200);
+  const caps = await page.$$eval(".pdf-page canvas", (els) => els.map((c) => ({ w: c.width, h: c.height })));
+  const totalPx = caps.reduce((a, c) => a + c.w * c.h, 0);
+  check("pdf canvases stay within iOS canvas limits",
+    caps.length > 0 && caps.every((c) => c.w <= 4096 && c.h <= 4096 && c.w * c.h <= 16777216),
+    JSON.stringify(caps.slice(0, 3)));
+  check("pdf retained canvas pixels are bounded", totalPx <= 48000000, `${Math.round(totalPx / 1e6)}MP in ${caps.length} canvases`);
 
   console.log("horizontal lock");
   await page.click("#lockBtn");

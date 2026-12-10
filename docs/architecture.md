@@ -24,15 +24,24 @@ from.
 
 ## EPUB reader
 
-epub.js renders each section into an iframe, in continuous `scrolled` flow
+epub.ts (the maintained epub.js rewrite, vendored UMD build) renders each
+section into an iframe, in continuous `scrolled` flow
 (the continuous manager stacks sections vertically in one scrolling
 container, like the PDF reader; neighbouring sections load as you scroll
 toward them and far ones are trimmed). Consequences:
 
 - Touch events do not bubble out of the iframe, so gesture handlers are attached
-  to the iframe document on every `rendered` event. Vertical drags are left to
-  the browser (`touch-action: pan-y` is injected into each chapter document);
-  horizontal swipes and pinch are handled in code.
+  to the iframe document on every `rendered` event (guarded per document, not
+  per Contents wrapper). Vertical drags are driven in JavaScript: the chapter
+  iframe is non-scrollable and WebKit/iOS does not latch a touch-scroll
+  started inside it to the parent container, so native scrolling silently
+  does nothing on iPad. Chapters therefore use `touch-action: none` in
+  reading mode (marker mode restores `pan-y`) and the drag handler owns the
+  gesture, scrolling the container 1:1 with momentum on release; taps have a
+  moved-flag/slop test plus a compatibility-mouse fallback for cancelled
+  touchends. Reading mode disables text selection in chapters (iOS callout
+  guard); marker mode re-enables it. Horizontal swipes and pinch are handled
+  in code.
 - The iframe is scaled by pinch zoom, so `clientX` must be mapped through
   `frameElement.getBoundingClientRect()` before testing tap zones.
 - Font size/family/line-height cannot rely on epub.js body overrides:
@@ -66,18 +75,27 @@ Files that do not contain presentation forms are returned untouched.
 pdf.js renders pages to canvases inside `.pdf-page` wrappers stacked in a
 scrolling `#viewer`.
 
-- **Lazy rendering**: an `IntersectionObserver` (1500px margin) renders pages
-  near the viewport; canvases further than ~10 pages away are dropped to bound
-  memory.
+- **Lazy rendering**: an `IntersectionObserver` (500px margin) queues pages
+  near the viewport through a 2-wide render queue (nearest first, stale
+  entries skipped). Render tasks are cancellable and generation-guarded, so
+  a zoom commit or close discards superseded rasters instead of installing
+  them. Canvases are capped at iOS limits (4096px side, 16.7M pixels) and
+  retained pages share a ~40M-pixel budget around the current page; eviction
+  zeroes backing stores and never destroys the highlight layer.
 - **Stable geometry**: every wrapper has an explicit width/height derived from
-  the page's aspect ratio (`ratios[]`, computed progressively in the background).
-  That stops layout shifts while scrolling, and `setWrapSize()` compensates
-  `scrollTop` when a page *above* the viewport changes size.
-- **Zoom** is a float (0.7–3.0) applied to page width. Pinch previews with a CSS
-  `transform` on the page container; on release `commitZoom()` rewrites the
-  wrapper sizes, re-anchors scroll so the content under the fingers stays put,
-  and marks visible canvases for re-render (they stretch immediately, then
-  sharpen page by page — no blank pause).
+  the page's aspect ratio (`ratios[]`). Ratios are measured during real
+  renders only — there is no background sweep over every page. Page offsets
+  are cached arithmetic (padding + heights + margins) with no `offsetTop`
+  reads in scroll/resize paths, and `setWrapSize()` compensates `scrollTop`
+  from the cache when a page *above* the viewport changes size.
+- **Zoom** is a float (0.7–3.0) applied to page width. Pinch previews with a
+  translating/scaling CSS `transform` that tracks the moving midpoint; on
+  release (both fingers up) `commitZoom()` captures the anchor as
+  (page, fractionX, fractionY) from cached offsets, rewrites wrapper sizes,
+  and restores the anchor exactly — margins and placeholder ratios cannot
+  drift it. Visible canvases then sharpen through the render queue. Safari's
+  native gesture zoom is blocked while the PDF reader is open
+  (`gesturestart`/`gesturechange` guard plus `touch-action: pan-x pan-y`).
 - **Horizontal lock** removes the horizontal scroll range entirely: the wrapper
   is offset with a negative margin equal to the saved `scrollLeft`, and
   `overflow-x: hidden` plus `touch-action: pan-y` prevent any sideways panning.
@@ -103,6 +121,15 @@ writes to IndexedDB, and pushes onto an in-session undo stack (`add` and
 ## Service worker
 
 `sw.js` precaches the shell (versioned URLs) and serves cache-first with a
-network fallback, refreshing entries in the background. Bump `CACHE`, the
-`SHELL` list, the offline fallback path, the `?v=` query strings in
-`index.html`, and `APP_VERSION` together.
+network fallback, refreshing entries in the background. The asset version
+lives once in `index.html` (`window.__READER_V__`); the page registers
+`sw.js?v=<VERSION>` and the worker derives its cache name and precache URLs
+from that query, so they cannot skew. Install is non-atomic: the core shell
+is precached, vendor libraries are best-effort per asset, and the worker
+activates regardless — one 404 must not discard the whole install (the old
+atomic `addAll` did exactly that, silently).
+
+Vendor libraries are not loaded in `index.html`: `app.js` injects jszip +
+epub.js only when an EPUB opens, and pdf.js only when a PDF opens (the PDF
+worker URL is absolute and version-matched). Closing a PDF cancels render
+tasks and destroys the pdf.js document instead of leaking it across books.
