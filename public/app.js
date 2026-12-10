@@ -2,7 +2,7 @@
 const $ = (s) => document.querySelector(s);
 /* Single asset version: index.html sets window.__READER_V__ before app.js
    runs; sw.js derives its cache name from the ?v= on its own script URL. */
-const APP_VERSION = "v" + (window.__READER_V__ || "31");
+const APP_VERSION = "v" + (window.__READER_V__ || "32");
 
 const FONTS = {
   amiri: "'Amiri', serif",
@@ -42,9 +42,17 @@ async function ensureEpubLibs() {
   await loadScriptOnce("epub", vendorUrl("epub.min.js"));
   if (typeof ePub === "undefined") throw new Error("epub.js did not register (ePub global missing)");
 }
+/* PDF engine: MuPDF (WebAssembly). pdf.js decodes scanned-page JPEGs with
+   a pure-JavaScript decoder, which is the dominant cost on iPad for large
+   scanned files; MuPDF decodes natively in WASM. ESM only, loaded lazily
+   on first PDF open (the 10 MB .wasm is fetched then and SW-cached). */
+let __pdfEngine = null;
 async function ensurePdfLib() {
-  await loadScriptOnce("pdf", vendorUrl("pdf.min.js"));
-  if (typeof pdfjsLib === "undefined") throw new Error("pdf.js did not register (pdfjsLib global missing)");
+  if (!__pdfEngine) {
+    const mod = await import(new URL("vendor/mupdf/mupdf.js", document.baseURI).href);
+    __pdfEngine = mod.default || mod;
+  }
+  return __pdfEngine;
 }
 
 let settings = { fontSize: 20, lineHeight: 1.8, fontFamily: "amiri", theme: "sepia" };
@@ -248,6 +256,7 @@ function toggleMarker(on) {
     $("#hlBar").hidden = !st.marker;
     $("#hlUndo").disabled = !st.undo.length;
     if (st.marker) st.color = st.color || "yellow";
+    if (st.touchOverlay) st.touchOverlay.hidden = st.marker;
     // Reading mode disables text selection in chapter iframes (see
     // epubCssText) so the iOS callout cannot steal drags/taps; marker
     // mode re-enables it so highlights can be selected.
@@ -1043,7 +1052,19 @@ async function openBook(id) {
     return true;
   };
 
-  bindGestures(document, false);
+  // Touch layer in the parent document, on top of the chapter iframes.
+  // iPadOS (standalone web app included) does not reliably deliver or latch
+  // touch gestures that start inside the non-scrollable chapter iframes,
+  // which left EPUB unscrollable unless a drag happened to start outside
+  // the iframe. Capturing gestures here removes the iframe from the path;
+  // the layer hides in marker mode for iframe text selection.
+  const epubTouch = document.createElement("div");
+  epubTouch.className = "epub-touch";
+  epubTouch.setAttribute("aria-hidden", "true");
+  viewer.appendChild(epubTouch);
+  epubState.touchOverlay = epubTouch;
+  bindGestures(epubTouch, false);
+
   rendition.on("rendered", () => {
     for (const c of rendition.getContents()) {
       applyEpubCss(c.document);
@@ -1123,7 +1144,7 @@ async function openBook(id) {
   };
 }
 
-/* ===== PDF reader (pdf.js, lazy page rendering) ===== */
+/* ===== PDF reader (MuPDF WASM, lazy page rendering) ===== */
 
 const PDF_ZOOM_MIN = 0.7, PDF_ZOOM_MAX = 3;
 const PDF_STEP_DEFAULT = 85; // % of viewport height per single tap
@@ -1159,20 +1180,20 @@ function pdfStep() {
 }
 
 async function openPdf(id, buf) {
-  try { await ensurePdfLib(); }
+  let mupdf;
+  try { mupdf = await ensurePdfLib(); }
   catch (e) {
-    $("#viewer").innerHTML = `<div class="loading error">تعذر تحميل مكتبة pdf.js<br/>${esc(String((e && e.message) || e))}</div>`;
+    $("#viewer").innerHTML = `<div class="loading error">تعذر تحميل محرك PDF<br/>${esc(String((e && e.message) || e))}</div>`;
     return;
   }
   viewerClass(true);
-  // Absolute URL against the document base: subpath-proof (GitHub Pages
-  // project path) and version-matched to the API build. A relative worker
-  // that 404s silently demotes pdf.js to a main-thread fake worker, which
-  // freezes scrolling — exactly the lag this avoids.
-  pdfjsLib.GlobalWorkerOptions.workerSrc = vendorUrl("pdf.worker.min.js");
-  let doc;
-  try { doc = await pdfjsLib.getDocument({ data: buf }).promise; }
-  catch (e) {
+  let doc, numPages;
+  try {
+    doc = mupdf.Document.openDocument(new Uint8Array(buf));
+    if (doc.needsPassword && doc.needsPassword()) throw new Error("الملف محمي بكلمة مرور");
+    numPages = doc.countPages();
+    if (!numPages) throw new Error("الملف لا يحتوي على صفحات");
+  } catch (e) {
     $("#viewer").innerHTML = `<div class="loading error">تعذر فتح ملف PDF: ${esc(String(e.message || e))}</div>`;
     return;
   }
@@ -1182,7 +1203,7 @@ async function openPdf(id, buf) {
   let startPage = 1;
   try {
     const p = await LocalStore.getProgress(id);
-    if (p && p.cfi && p.cfi.startsWith("page:")) startPage = Math.min(doc.numPages, parseInt(p.cfi.slice(5)) || 1);
+    if (p && p.cfi && p.cfi.startsWith("page:")) startPage = Math.min(numPages, parseInt(p.cfi.slice(5)) || 1);
   } catch (e) {}
 
   const viewer = $("#viewer");
@@ -1192,7 +1213,7 @@ async function openPdf(id, buf) {
   viewer.appendChild(scroller);
 
   const zoom = Math.min(PDF_ZOOM_MAX, Math.max(PDF_ZOOM_MIN, parseFloat(localStorage.getItem("pdfZoom")) || 1));
-  const st = { id, doc, viewer, scroller, wraps: [], ratios: new Array(doc.numPages).fill(null),
+  const st = { id, doc, engine: mupdf, numPages, viewer, scroller, wraps: [], ratios: new Array(numPages).fill(null),
                rendered: new Map(), renderedZoom: new Map(), rendering: new Set(),
                tasks: new Map(), queue: [], activeRenders: 0, gen: 0,
                dirty: new Set(), fails: new Map(), off: null, sharpenTimer: null, gestureOff: null,
@@ -1203,11 +1224,11 @@ async function openPdf(id, buf) {
   renderSettings();
   setLockX(pdfLockX()); // re-apply the saved horizontal-scroll lock (updates the icon)
 
-  for (let i = 1; i <= doc.numPages; i++) {
+  for (let i = 1; i <= numPages; i++) {
     const wrap = document.createElement("div");
     wrap.className = "pdf-page";
     wrap.dataset.page = i;
-    wrap.innerHTML = `<div class="pdf-ph">${i} / ${doc.numPages}</div><div class="hl-layer"></div>`;
+    wrap.innerHTML = `<div class="pdf-ph">${i} / ${numPages}</div><div class="hl-layer"></div>`;
     scroller.appendChild(wrap);
     st.wraps.push(wrap);
   }
@@ -1492,23 +1513,23 @@ async function openPdf(id, buf) {
         else if (mid >= off.tops[m] + off.heights[m]) lo = m + 1;
         else { no = m + 1; break; }
       }
-      if (no === st.curPage && lo > hi) no = Math.min(st.doc.numPages, Math.max(1, hi + 1));
+      if (no === st.curPage && lo > hi) no = Math.min(st.numPages, Math.max(1, hi + 1));
       // Sharpening is debounced to scroll end instead of forcing renders
       // on every scroll frame while any page is dirty.
       if (st.dirty.size) scheduleSharpen(st);
       if (no !== st.curPage) {
         st.curPage = no;
         evictPdfCanvases();
-        $("#percent").textContent = `${no} / ${st.doc.numPages}`;
+        $("#percent").textContent = `${no} / ${st.numPages}`;
         clearTimeout(saveTimer);
         saveTimer = setTimeout(() => {
-          LocalStore.saveProgress(st.id, `page:${no}`, Math.round((no / st.doc.numPages) * 100)).catch(() => {});
+          LocalStore.saveProgress(st.id, `page:${no}`, Math.round((no / st.numPages) * 100)).catch(() => {});
         }, 800);
       }
     });
   }, { passive: true });
 
-  $("#percent").textContent = `${startPage} / ${doc.numPages}`;
+  $("#percent").textContent = `${startPage} / ${numPages}`;
 }
 
 /* Page geometry is computed arithmetically from cached ratios, the
@@ -1584,13 +1605,13 @@ function evictPdfCanvases() {
     st.rendered.delete(n);
     st.renderedZoom.delete(n);
     total -= px;
-    if (wrap) ensurePlaceholder(wrap, n, st.doc.numPages);
+    if (wrap) ensurePlaceholder(wrap, n, st.numPages);
     if (total <= PDF_RETAIN_PX && Math.abs(n - st.curPage) <= 3) break;
   }
 }
 
-/* Bounded render queue: at most 2 concurrent renders (they share the one
-   pdf.js worker), nearest page first, stale entries dropped at dequeue. */
+/* Bounded render queue: one MuPDF page render at a time (it blocks the
+   main thread briefly), nearest page first, stale entries dropped. */
 function enqueueRender(no, force) {
   const st = pdfState; if (!st) return;
   if (st.rendering.has(no)) return;
@@ -1601,7 +1622,7 @@ function enqueueRender(no, force) {
 }
 function pumpRenderQueue() {
   const st = pdfState; if (!st) return;
-  while (st.activeRenders < 2 && st.queue.length) {
+  while (st.activeRenders < 1 && st.queue.length) {
     st.queue.sort((a, b) => Math.abs(a.no - st.curPage) - Math.abs(b.no - st.curPage));
     const job = st.queue.shift();
     if (job.gen !== st.gen) continue; // superseded by a zoom commit/close
@@ -1610,7 +1631,9 @@ function pumpRenderQueue() {
     renderPdfPage(job.no, job.force).catch(() => {}).finally(() => {
       st.activeRenders--;
       evictPdfCanvases();
-      pumpRenderQueue();
+      // MuPDF renders block the main thread; yield so the scroll position
+      // the user just moved to can paint before the next page renders.
+      setTimeout(pumpRenderQueue, 0);
     });
   }
 }
@@ -1628,42 +1651,53 @@ function scheduleSharpen(st) {
   }, 150);
 }
 
+/* MuPDF renders synchronously (native WASM decode+paint, typically tens
+   of ms per page even for scanned pages), so there is no RenderTask to
+   cancel: the generation guard is checked before rendering, and the queue
+   runs one page at a time with a yield between pages so scrolling can
+   paint. Raster caps are identical to the pdf.js era. */
 async function renderPdfPage(no, force) {
   const st = pdfState;
-  if (!st || st.rendering.has(no) || no < 1 || no > st.doc.numPages) return;
+  if (!st || st.rendering.has(no) || no < 1 || no > st.numPages) return;
   if (!force && st.rendered.has(no) && !st.dirty.has(no)) return;
   const gen = st.gen, zoomAtStart = st.zoom;
   st.rendering.add(no);
-  let task = null, page = null;
+  let page = null, pixmap = null;
   try {
-    page = await st.doc.getPage(no);
-    if (pdfState !== st || st.gen !== gen) return;
-    const vp1 = page.getViewport({ scale: 1 });
-    const ratio = vp1.height / vp1.width;
+    if (st.gen !== gen || pdfState !== st) return;
+    page = st.doc.loadPage(no - 1);
+    const b = page.getBounds();
+    const pw = Math.max(1, b[2] - b[0]), ph = Math.max(1, b[3] - b[1]);
+    const ratio = ph / pw;
     st.ratios[no - 1] = ratio;
     const cssW = st.viewer.clientWidth;
     setWrapSize(st.wraps[no - 1], Math.round(cssW * st.zoom), Math.round(cssW * st.zoom * ratio));
-    const dpr = Math.min(2, window.devicePixelRatio || 1);
-    let scale = st.zoom * dpr * (cssW / vp1.width);
-    let vw = vp1.width * scale, vh = vp1.height * scale;
-    // Cap raster size for iOS canvas limits: shrink uniformly until the
-    // canvas fits side and area ceilings. CSS stretches it to the page
-    // box, so overshoot is blur, never a blank/discarded canvas.
+    let vw = cssW * st.zoom * PDF_MAX_BACKING_DPR, vh = vw * ratio;
+    let scale = vw / pw;
     const cap = Math.min(
       PDF_MAX_CANVAS_SIDE / Math.max(1, vw),
       PDF_MAX_CANVAS_SIDE / Math.max(1, vh),
-      Math.sqrt(PDF_MAX_CANVAS_PX / Math.max(1, vw * vh)),
-      (cssW * PDF_MAX_BACKING_DPR) / Math.max(1, vw));
-    if (cap < 1) scale *= cap;
-    const vp = page.getViewport({ scale });
+      Math.sqrt(PDF_MAX_CANVAS_PX / Math.max(1, vw * vh)));
+    if (cap < 1) { scale *= cap; vw *= cap; vh *= cap; }
+    if (st.gen !== gen || pdfState !== st || st.zoom !== zoomAtStart) return;
+    pixmap = page.toPixmap(st.engine.Matrix.scale(scale, scale), st.engine.ColorSpace.DeviceRGB, true);
     const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.floor(vp.width));
-    canvas.height = Math.max(1, Math.floor(vp.height));
-    const prev = st.tasks.get(no);
-    if (prev) { try { prev.cancel(); } catch (e) {} }
-    task = page.render({ canvasContext: canvas.getContext("2d", { alpha: false }), viewport: vp });
-    st.tasks.set(no, task);
-    await task.promise;
+    canvas.width = Math.max(1, pixmap.getWidth());
+    canvas.height = Math.max(1, pixmap.getHeight());
+    const pixels = pixmap.getPixels();
+    let img;
+    if (pixels.length === canvas.width * canvas.height * 4) {
+      img = new ImageData(pixels, canvas.width, canvas.height);
+    } else {
+      // Stride padding: repack rows into a tight RGBA buffer.
+      const stride = pixmap.getStride();
+      const buf = new Uint8ClampedArray(canvas.width * canvas.height * 4);
+      for (let y = 0; y < canvas.height; y++) {
+        buf.set(pixels.subarray(y * stride, y * stride + canvas.width * 4), y * canvas.width * 4);
+      }
+      img = new ImageData(buf, canvas.width, canvas.height);
+    }
+    canvas.getContext("2d", { alpha: false }).putImageData(img, 0, 0);
     if (pdfState !== st || st.gen !== gen || st.zoom !== zoomAtStart) {
       canvas.width = canvas.height = 0;
       return; // stale render: discard, keep the page dirty for a fresh one
@@ -1673,8 +1707,8 @@ async function renderPdfPage(no, force) {
     let layer = wrap.querySelector(".hl-layer");
     if (!layer) { layer = document.createElement("div"); layer.className = "hl-layer"; }
     if (!wrap.querySelector(".hl-layer")) wrap.appendChild(layer);
-    const ph = wrap.querySelector(".pdf-ph");
-    if (ph) ph.remove();
+    const phEl = wrap.querySelector(".pdf-ph");
+    if (phEl) phEl.remove();
     const old = st.rendered.get(no);
     if (old && old !== canvas) { old.width = old.height = 0; old.remove(); }
     wrap.replaceChildren(canvas, layer); // canvas under, highlight layer over
@@ -1684,7 +1718,6 @@ async function renderPdfPage(no, force) {
     st.fails.delete(no);
     evictPdfCanvases();
   } catch (e) {
-    if (e && (e.name === "RenderingCancelledException" || /RenderingCancelled/i.test(String(e.message || "")))) return;
     // Back off failed renders instead of retrying on every scroll frame:
     // after two failures keep the stretched canvas and stop marking dirty.
     const f = (st.fails.get(no) || 0) + 1;
@@ -1692,7 +1725,8 @@ async function renderPdfPage(no, force) {
     if (f >= 2) st.dirty.delete(no);
   } finally {
     st.rendering.delete(no);
-    if (task && st.tasks.get(no) === task) st.tasks.delete(no);
+    if (page) { try { page.destroy(); } catch (e) {} }
+    if (pixmap) { try { pixmap.destroy(); } catch (e) {} }
   }
 }
 
@@ -1829,7 +1863,7 @@ function commitZoom(z2, anchorX, anchorY, z0, origin) {
 function renderVisiblePdf(extra) {
   const st = pdfState; if (!st) return;
   const pad = extra == null ? 1 : extra;
-  const from = Math.max(1, st.curPage - pad), to = Math.min(st.doc.numPages, st.curPage + pad);
+  const from = Math.max(1, st.curPage - pad), to = Math.min(st.numPages, st.curPage + pad);
   for (let i = from; i <= to; i++) enqueueRender(i, st.dirty.has(i));
 }
 
@@ -1848,9 +1882,8 @@ $("#backBtn").addEventListener("click", () => {
     st.rendered.clear();
     const doc = st.doc;
     pdfState = null;
-    // Release the pdf.js document/worker resources instead of leaking them
-    // across books (the old close path left renders running on a dead view).
-    if (doc && doc.destroy) doc.destroy().catch(() => {});
+    // Release the MuPDF document instead of leaking it across books.
+    if (doc && doc.destroy) { try { doc.destroy(); } catch (e) {} }
     st.viewer.innerHTML = "";
   }
   $("#hlBar").hidden = true;

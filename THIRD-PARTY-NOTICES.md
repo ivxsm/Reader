@@ -5,7 +5,7 @@ work offline. Their license headers are kept intact — do not strip them.
 
 | Library | Version | License | Project |
 |---|---|---|---|
-| pdf.js | 3.11.174 | Apache-2.0 | https://github.com/mozilla/pdf.js |
+| MuPDF.js | 1.28.6 | AGPL-3.0-or-later | https://github.com/ArtifexSoftware/mupdf.js |
 | epub.ts (maintained epub.js rewrite) | 0.7.4 | BSD-2-Clause | https://github.com/likecoin/epub.ts |
 | JSZip | 3.10.1 | MIT | https://github.com/Stuk/jszip |
 

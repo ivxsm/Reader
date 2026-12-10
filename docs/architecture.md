@@ -72,14 +72,17 @@ Files that do not contain presentation forms are returned untouched.
 
 ## PDF reader
 
-pdf.js renders pages to canvases inside `.pdf-page` wrappers stacked in a
-scrolling `#viewer`.
+MuPDF (WebAssembly) renders pages to canvases inside `.pdf-page` wrappers
+stacked in a scrolling `#viewer`. MuPDF replaced pdf.js because pdf.js
+decodes scanned-page JPEGs in pure JavaScript — the dominant cost on iPad
+for large scanned files — while MuPDF decodes natively in WASM.
 
 - **Lazy rendering**: an `IntersectionObserver` (margin ≈ one page height,
   so the next page renders while you read the current one) queues pages
-  through a 2-wide render queue (nearest first, stale entries skipped).
-  Render tasks are cancellable and generation-guarded, so a zoom commit or
-  close discards superseded rasters instead of installing them. Canvases are
+  one at a time (nearest first, stale entries skipped, a yield between
+  renders so scrolling can paint). MuPDF renders synchronously, so the
+  generation guard is checked before rendering; a zoom commit or close
+  discards superseded work instead of installing it. Canvases are
   capped at iOS limits (4096px side, 16.7M pixels) and at 1.6× CSS width
   (rendering at full device DPR costs 4× the pixels for marginal sharpness);
   retained pages (current ±3) share a ~40M-pixel budget; eviction zeroes
@@ -132,6 +135,12 @@ activates regardless — one 404 must not discard the whole install (the old
 atomic `addAll` did exactly that, silently).
 
 Vendor libraries are not loaded in `index.html`: `app.js` injects jszip +
-epub.js only when an EPUB opens, and pdf.js only when a PDF opens (the PDF
-worker URL is absolute and version-matched). Closing a PDF cancels render
-tasks and destroys the pdf.js document instead of leaking it across books.
+epub.ts only when an EPUB opens, and dynamically imports the MuPDF ESM
+module only when a PDF opens (its 10 MB `.wasm` sibling is fetched then and
+runtime-cached by the service worker, not precached at install). Closing a
+PDF destroys the MuPDF document instead of leaking it across books.
+
+EPUB gestures are captured by a parent-document touch layer over the
+viewer (`.epub-touch`), hidden in marker mode. Touch events that start
+inside the chapter iframes are unreliable on iPadOS — standalone web app
+included — so the iframe is out of the gesture path entirely.

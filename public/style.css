@@ -57,6 +57,11 @@ button { font-family: inherit; color: inherit; background: none; border: none; c
    pinch-zoom scales it (see app.js applyZoom, which sets will-change
    only while actually zoomed). */
 #viewer .epub-container { transform-origin: 0 0; -webkit-overflow-scrolling: touch; touch-action: pan-y; }
+/* Parent-level EPUB touch layer: captures drag/tap/pinch in the parent
+   document so gestures never depend on touch delivery inside the chapter
+   iframes (unreliable on iPadOS, standalone web app included). Hidden in
+   marker mode so iframe text selection keeps working. */
+.epub-touch { position: absolute; inset: 0; z-index: 4; touch-action: none; }
 #viewer .loading { text-align: center; color: var(--muted); margin-top: 18vh; font-size: 15px; }
 #viewer .loading.error { color: #b3402a; line-height: 1.8; }
 .reader-footer {

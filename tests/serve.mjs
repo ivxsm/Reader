@@ -17,6 +17,7 @@ const TYPES = {
   ".epub": "application/epub+zip",
   ".pdf": "application/pdf",
   ".webmanifest": "application/manifest+json",
+  ".wasm": "application/wasm",
 };
 
 export function serve(port = 0) {
