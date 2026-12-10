@@ -2,7 +2,7 @@
 const $ = (s) => document.querySelector(s);
 /* Single asset version: index.html sets window.__READER_V__ before app.js
    runs; sw.js derives its cache name from the ?v= on its own script URL. */
-const APP_VERSION = "v" + (window.__READER_V__ || "30");
+const APP_VERSION = "v" + (window.__READER_V__ || "31");
 
 const FONTS = {
   amiri: "'Amiri', serif",
