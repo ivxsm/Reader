@@ -2,7 +2,7 @@
 const $ = (s) => document.querySelector(s);
 /* Single asset version: index.html sets window.__READER_V__ before app.js
    runs; sw.js derives its cache name from the ?v= on its own script URL. */
-const APP_VERSION = "v" + (window.__READER_V__ || "36");
+const APP_VERSION = "v" + (window.__READER_V__ || "37");
 
 const FONTS = {
   amiri: "'Amiri', serif",
@@ -42,15 +42,18 @@ async function ensureEpubLibs() {
   await loadScriptOnce("epub", vendorUrl("epub.min.js"));
   if (typeof ePub === "undefined") throw new Error("epub.js did not register (ePub global missing)");
 }
-// pdf.js 3.x legacy build: a classic script that publishes the pdfjsLib
-// global. It is loaded on demand (only for PDF books) and cached here.
+// pdf.js 6 ships ESM only (no classic-script global), so the legacy ESM build
+// is loaded with a dynamic import. Preview branch: painting stays on the main
+// thread via isOffscreenCanvasSupported:false, i.e. the 3.x rendering model.
 let pdfjsLib = null;
+let pdfLibPromise = null;
 async function ensurePdfLib() {
   if (pdfjsLib) return pdfjsLib;
-  await loadScriptOnce("pdf", vendorUrl("pdf.min.js"));
-  if (typeof window.pdfjsLib === "undefined") throw new Error("pdf.js did not register (pdfjsLib global missing)");
-  pdfjsLib = window.pdfjsLib;
-  return pdfjsLib;
+  if (!pdfLibPromise) {
+    pdfLibPromise = import(vendorUrl("pdf.min.mjs")).then((m) => { pdfjsLib = m; return m; });
+    pdfLibPromise.catch(() => { pdfLibPromise = null; }); // allow retry after a failed load
+  }
+  return pdfLibPromise;
 }
 
 
@@ -1182,9 +1185,18 @@ async function openPdf(id, buf) {
   viewerClass(true);
   // Absolute, version-matched worker: a worker URL that 404s silently demotes
   // pdf.js to a fake worker on the main thread, which freezes scrolling.
-  pdfjsLib.GlobalWorkerOptions.workerSrc = vendorUrl("pdf.worker.min.js");
+  pdfjsLib.GlobalWorkerOptions.workerSrc = vendorUrl("pdf.worker.min.mjs");
   let doc;
-  try { doc = await pdfjsLib.getDocument({ data: buf }).promise; }
+  // isOffscreenCanvasSupported:false keeps pdf.js 6 painting into the DOM
+  // canvas on the main thread instead of a renderer worker + OffscreenCanvas.
+  // wasmUrl serves the JBIG2/JPX/QCMS decoders that ship as separate modules.
+  const loadTask = pdfjsLib.getDocument({
+    data: buf,
+    isOffscreenCanvasSupported: false,
+    // pdf.js rejects a wasmUrl that does not end in "/", so no ?v= here
+    wasmUrl: new URL("vendor/wasm/", document.baseURI).href,
+  });
+  try { doc = await loadTask.promise; }
   catch (e) {
     $("#viewer").innerHTML = `<div class="loading error">تعذر فتح ملف PDF: ${esc(String(e.message || e))}</div>`;
     return;
