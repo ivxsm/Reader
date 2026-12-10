@@ -85,14 +85,15 @@ button { font-family: inherit; color: inherit; background: none; border: none; c
 .pdf-page {
   position: relative; margin: 0 auto 8px; background: #fff;
   box-shadow: 0 1px 5px rgba(0,0,0,.18);
-  filter: var(--pdf-filter, none);
-  transition: filter .3s;
 }
 .pdf-page canvas { display: block; width: 100%; height: 100%; }
 .pdf-ph {
   position: absolute; inset: 0; display: flex; align-items: center; justify-content: center;
   color: #b9b2a6; font-size: 15px; background: #fbfaf7;
 }
+/* Theme tint for PDF pages. app.js applies this to the 2d context while
+   painting, so pages are tinted once per render instead of being filtered
+   by the compositor on every zoom/scroll frame (which cost seconds on iOS). */
 [data-theme="dark"] { --pdf-filter: invert(1) hue-rotate(180deg) brightness(.92) contrast(1.05); }
 [data-theme="sepia"] { --pdf-filter: sepia(.38) saturate(.85) brightness(.98); }
 /* No will-change/backface-visibility on canvases: promoting every

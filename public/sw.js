@@ -17,8 +17,10 @@ const CORE = [INDEX, `./app.js?v=${V}`, `./style.css?v=${V}`];
 const VENDOR = [
   `./vendor/jszip.min.js?v=${V}`,
   `./vendor/epub.min.js?v=${V}`,
-  `./vendor/pdf.min.js?v=${V}`,
-  `./vendor/pdf.worker.min.js?v=${V}`,
+  `./vendor/pdf.min.mjs?v=${V}`,
+  `./vendor/pdf.worker.min.mjs?v=${V}`,
+  `./vendor/wasm/jbig2.wasm?v=${V}`,
+  `./vendor/wasm/openjpeg.wasm?v=${V}`,
 ];
 
 self.addEventListener("install", (e) => {

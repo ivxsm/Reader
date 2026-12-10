@@ -2,7 +2,7 @@
 const $ = (s) => document.querySelector(s);
 /* Single asset version: index.html sets window.__READER_V__ before app.js
    runs; sw.js derives its cache name from the ?v= on its own script URL. */
-const APP_VERSION = "v" + (window.__READER_V__ || "36");
+const APP_VERSION = "v" + (window.__READER_V__ || "38");
 
 const FONTS = {
   amiri: "'Amiri', serif",
@@ -42,15 +42,18 @@ async function ensureEpubLibs() {
   await loadScriptOnce("epub", vendorUrl("epub.min.js"));
   if (typeof ePub === "undefined") throw new Error("epub.js did not register (ePub global missing)");
 }
-// pdf.js 3.x legacy build: a classic script that publishes the pdfjsLib
-// global. It is loaded on demand (only for PDF books) and cached here.
+// pdf.js 6 ships ESM only (no classic-script global), so the legacy ESM build
+// is loaded with a dynamic import. Preview branch: painting stays on the main
+// thread via isOffscreenCanvasSupported:false, i.e. the 3.x rendering model.
 let pdfjsLib = null;
+let pdfLibPromise = null;
 async function ensurePdfLib() {
   if (pdfjsLib) return pdfjsLib;
-  await loadScriptOnce("pdf", vendorUrl("pdf.min.js"));
-  if (typeof window.pdfjsLib === "undefined") throw new Error("pdf.js did not register (pdfjsLib global missing)");
-  pdfjsLib = window.pdfjsLib;
-  return pdfjsLib;
+  if (!pdfLibPromise) {
+    pdfLibPromise = import(vendorUrl("pdf.min.mjs")).then((m) => { pdfjsLib = m; return m; });
+    pdfLibPromise.catch(() => { pdfLibPromise = null; }); // allow retry after a failed load
+  }
+  return pdfLibPromise;
 }
 
 
@@ -639,6 +642,7 @@ $("#fontChips").addEventListener("click", (e) => {
 $("#themeChips").addEventListener("click", (e) => {
   const b = e.target.closest("[data-theme]"); if (!b) return;
   settings.theme = b.dataset.theme; saveSettings();
+  if (pdfState) retintPdfPages(); // the tint lives in the raster now
 });
 
 /* ===== Library ===== */
@@ -1153,7 +1157,25 @@ async function openBook(id) {
 
 const PDF_ZOOM_MIN = 0.7, PDF_ZOOM_MAX = 3;
 const PDF_STEP_DEFAULT = 85; // % of viewport height per single tap
+/* iOS Safari drops canvases past ~16.7M pixels or 4096px a side, so the
+   raster scale is capped independently of the layout zoom: a page stays
+   visible (stretched) instead of going blank at deep zoom. */
+const PDF_MAX_CANVAS_PX = 16777216, PDF_MAX_CANVAS_SIDE = 4096;
 let pdfState = null;
+
+/* The theme tint used for PDF pages, read from the active theme's CSS var. */
+function pdfThemeFilter() {
+  try {
+    return getComputedStyle(document.documentElement).getPropertyValue("--pdf-filter").trim();
+  } catch (e) { return ""; }
+}
+
+function retintPdfPages() {
+  const st = pdfState; if (!st) return;
+  st.renderedScale.clear();       // force a fresh raster with the new tint
+  st.dirty = new Set(st.rendered.keys());
+  renderVisiblePdf();
+}
 
 function viewerClass(pdf) {
   $("#viewer").classList.toggle("pdf", pdf);
@@ -1182,9 +1204,18 @@ async function openPdf(id, buf) {
   viewerClass(true);
   // Absolute, version-matched worker: a worker URL that 404s silently demotes
   // pdf.js to a fake worker on the main thread, which freezes scrolling.
-  pdfjsLib.GlobalWorkerOptions.workerSrc = vendorUrl("pdf.worker.min.js");
+  pdfjsLib.GlobalWorkerOptions.workerSrc = vendorUrl("pdf.worker.min.mjs");
   let doc;
-  try { doc = await pdfjsLib.getDocument({ data: buf }).promise; }
+  // isOffscreenCanvasSupported:false keeps pdf.js 6 painting into the DOM
+  // canvas on the main thread instead of a renderer worker + OffscreenCanvas.
+  // wasmUrl serves the JBIG2/JPX/QCMS decoders that ship as separate modules.
+  const loadTask = pdfjsLib.getDocument({
+    data: buf,
+    isOffscreenCanvasSupported: false,
+    // pdf.js rejects a wasmUrl that does not end in "/", so no ?v= here
+    wasmUrl: new URL("vendor/wasm/", document.baseURI).href,
+  });
+  try { doc = await loadTask.promise; }
   catch (e) {
     $("#viewer").innerHTML = `<div class="loading error">تعذر فتح ملف PDF: ${esc(String(e.message || e))}</div>`;
     return;
@@ -1206,7 +1237,8 @@ async function openPdf(id, buf) {
 
   const zoom = Math.min(PDF_ZOOM_MAX, Math.max(PDF_ZOOM_MIN, parseFloat(localStorage.getItem("pdfZoom")) || 1));
   const st = { id, doc, viewer, scroller, wraps: [], ratios: new Array(doc.numPages).fill(null),
-               rendered: new Map(), rendering: new Set(), zoom, curPage: startPage, observer: null,
+               rendered: new Map(), renderedScale: new Map(), sharpenTimer: null,
+               rendering: new Set(), zoom, curPage: startPage, observer: null,
                marker: false, color: localStorage.getItem("hlColor") || "yellow",
                hlByPage: new Map(), capture: null, undo: [] };
   pdfState = st;
@@ -1369,6 +1401,7 @@ async function openPdf(id, buf) {
       pinch = { d0: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) || 1,
                 z0: st.zoom, mx, my, ax: mx - sr.left, ay: my - sr.top, z: st.zoom };
       scroller.style.transformOrigin = `${pinch.ax}px ${pinch.ay}px`;
+      scroller.style.willChange = "transform";
       return;
     }
     if (e.touches.length > 1) { multi = true; return; }
@@ -1397,10 +1430,16 @@ async function openPdf(id, buf) {
   let lastTap = { t: 0, side: 0, timer: null };
   scroller.addEventListener("touchend", (e) => {
     if (pinch && e.touches.length < 2) {
-      // pinch released: commit the final zoom at the anchor
-      scroller.style.transform = "";
+      // Pinch released. Commit the geometry while the preview transform is
+      // still applied, then drop the transform on the next frame: clearing it
+      // first would paint the old scale for one frame (the visible "blink").
       const p = pinch; pinch = null;
       commitZoom(p.z, p.mx, p.my, p.z0);
+      requestAnimationFrame(() => {
+        scroller.style.transform = "";
+        scroller.style.transformOrigin = "";
+        scroller.style.willChange = "";
+      });
       return;
     }
     if (multi) return;
@@ -1486,7 +1525,7 @@ function sizePdfPages(fast) {
   });
 }
 
-async function renderPdfPage(no, force) {
+async function renderPdfPage(no, force, quick) {
   const st = pdfState;
   if (!st || st.rendering.has(no) || no < 1 || no > st.doc.numPages) return;
   if (!force && st.rendered.has(no)) return;
@@ -1499,21 +1538,55 @@ async function renderPdfPage(no, force) {
     const cssW = st.viewer.clientWidth;
     setWrapSize(st.wraps[no - 1], Math.round(cssW * zoom), Math.round(cssW * zoom * (vp1.height / vp1.width)));
     const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const vp = page.getViewport({ scale: zoom * dpr * (cssW / vp1.width) });
+    // Full quality is one device pixel per CSS pixel at the current zoom; the
+    // quick pass is one raster pixel per CSS pixel (no dpr), i.e. 4x cheaper,
+    // which is what makes a pinch release look instant.
+    const need = zoom * dpr * (cssW / vp1.width);
+    let scale = quick ? Math.min(need, zoom * (cssW / vp1.width)) : need;
+    const pxW = vp1.width * scale, pxH = vp1.height * scale;
+    const over = Math.max(pxW / PDF_MAX_CANVAS_SIDE, pxH / PDF_MAX_CANVAS_SIDE, Math.sqrt((pxW * pxH) / PDF_MAX_CANVAS_PX));
+    if (over > 1) scale /= over;
+    // Already as sharp as this request would be? Keep the canvas we have:
+    // zooming out over sharp pages costs nothing and never flashes.
+    const have = st.renderedScale.get(no);
+    if (have != null && have >= scale * 0.98 && st.rendered.has(no)) {
+      st.rendering.delete(no); // a sharper canvas is already installed
+      return;
+    }
+    const vp = page.getViewport({ scale });
     const canvas = document.createElement("canvas");
     canvas.width = Math.floor(vp.width);
     canvas.height = Math.floor(vp.height);
-    await page.render({ canvasContext: canvas.getContext("2d", { alpha: false }), viewport: vp }).promise;
+    const ctx = canvas.getContext("2d", { alpha: false });
+    // Bake the reading theme into the raster: a CSS filter on a multi-megapixel
+    // page makes iOS re-composite it on every zoom and scroll frame, which is
+    // what turned a pinch release into a two second wait. pdf.js resets
+    // ctx.filter itself, so the tint is applied by blitting the finished page
+    // through a filtered context (tinted themes only; light renders directly).
+    const tint = pdfThemeFilter();
+    const tinted = tint && "filter" in ctx;
+    const surface = tinted ? document.createElement("canvas") : canvas;
+    if (tinted) { surface.width = canvas.width; surface.height = canvas.height; }
+    const paintCtx = tinted ? surface.getContext("2d", { alpha: false }) : ctx;
+    await page.render({ canvasContext: paintCtx, viewport: vp }).promise;
+    if (tinted) {
+      try { ctx.filter = tint; ctx.drawImage(surface, 0, 0); ctx.filter = "none"; }
+      catch (e) { ctx.drawImage(surface, 0, 0); }
+    }
     const wrap = st.wraps[no - 1];
     const layer = wrap.querySelector(".hl-layer");
     wrap.replaceChildren(canvas);
     if (layer) wrap.appendChild(layer); // highlights stay above the page
     st.rendered.set(no, canvas);
+    st.renderedScale.set(no, scale);
     if (st.dirty) st.dirty.delete(no);
     // keep memory bounded: drop canvases far from the current page
     if (st.rendered.size > 16) {
       for (const [n, c] of st.rendered) {
-        if (Math.abs(n - st.curPage) > 10) { c.parentElement.replaceChildren(); st.rendered.delete(n); }
+        if (Math.abs(n - st.curPage) > 10) {
+          c.parentElement.replaceChildren();
+          st.rendered.delete(n); st.renderedScale.delete(n);
+        }
       }
     }
   } catch (e) { /* a failed page render retries on the next intersection */ }
@@ -1607,7 +1680,17 @@ function commitZoom(z2, anchorX, anchorY, z0) {
   sizePdfPages(true);
   v.scrollTop = contentY * s - ay;
   if (!pdfLockX()) v.scrollLeft = contentX * s - ax;
-  renderVisiblePdf();
+  // Two passes: a cheap raster of the visible page lands inside ~a frame, so
+  // the pinch feels like it simply kept going; the sharp pass replaces it as
+  // soon as the browser is idle instead of blocking the release for seconds.
+  const near = [st.curPage - 1, st.curPage, st.curPage + 1].filter((n) => n >= 1 && n <= st.doc.numPages);
+  for (const n of near) renderPdfPage(n, true, true);
+  clearTimeout(st.sharpenTimer);
+  st.sharpenTimer = setTimeout(() => {
+    if (pdfState !== st) return;
+    renderPdfPage(st.curPage, true, false);
+    renderVisiblePdf();
+  }, 120);
 }
 
 /* Re-render the pages around the reading position (used after zoom commits
