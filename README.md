@@ -13,6 +13,7 @@ is no server, no account, and no upload.
   (left = advance a screen in Arabic), horizontal swipe to advance/retreat
 - Handles books built for Arabic: font, size and line-spacing controls,
   reading position saved per book
+- **Text highlights** in six colours with undo/redo and an eraser, stored on-device
 - Repairs EPUBs produced by PDF converters that store Arabic as visual-order
   presentation forms (the classic "disconnected letters" bug)
 
@@ -22,17 +23,32 @@ is no server, no account, and no upload.
 - Single tap on the sides = move a few lines, double tap = next page,
   middle tap = immersive mode (hides the bars)
 - **Hard horizontal lock**: freeze the view sideways and read with taps only
-- **Marker highlights**: draw translucent rectangles on any page (works on
-  scans too), four colours, stored on-device, undo with the button or Ctrl+Z
+- **Marker highlights**: draw translucent rounded rectangles on any page (works
+  on scans too), six colours, a floating toolbar with eraser, undo/redo and
+  Ctrl+Z / Ctrl+Shift+Z, stored on-device
 
-**Everywhere**
+**Library & app**
+- **Bookshelf library**: each book shows a cover under which its title sits.
+  Covers are extracted automatically from EPUB metadata / the first PDF page
+  (with generated placeholder art as fallback), and the title, author and cover
+  are editable from the shelf's ••• menu
+- **Landing page** for an empty library with a clear "add your first book" CTA
+- **Installable PWA**: web manifest and icons, an in-app install guide tailored
+  to iOS Safari, Android Chrome and desktop, and a native install prompt when
+  the browser offers one
 - Local library in IndexedDB with persistent-storage request
-- Installable / works fully offline (service worker caches the app shell)
-- Light, sepia and dark themes; Arabic UI, RTL throughout
+- Works fully offline (service worker precaches the shell, manifest, icons and
+  vendor libraries)
+- Light, sepia and dark themes with a one-tap cycle button; Arabic UI, RTL
+  throughout, custom confirm dialogs and toasts instead of browser alerts
 
-| Library | EPUB reader | PDF reader |
+| Landing | Library | Edit book |
 |---|---|---|
-| ![Library](docs/screenshots/library.png) | ![EPUB](docs/screenshots/reader-epub.png) | ![PDF](docs/screenshots/reader-pdf.png) |
+| ![Landing](docs/screenshots/landing.png) | ![Library](docs/screenshots/library.png) | ![Edit](docs/screenshots/edit.png) |
+
+| EPUB reader | PDF reader | Install guide |
+|---|---|---|
+| ![EPUB](docs/screenshots/reader-epub.png) | ![PDF](docs/screenshots/reader-pdf.png) | ![Install](docs/screenshots/install.png) |
 
 ## Quick start
 
@@ -51,15 +67,17 @@ python3 -m http.server -d public 5173
 
 Then open the URL, press «إضافة كتاب» and pick an `.epub` or `.pdf` from your
 device. Everything stays in the browser — you can turn Wi-Fi off and keep
-reading.
+reading. Open the install guide from the topbar or landing page to add Reader
+to your home screen (iOS Safari: Share → Add to Home Screen; Android Chrome:
+Install app; desktop Chrome/Edge: install icon in the address bar).
 
 ## How your data is stored
 
 | Data | Where |
 |---|---|
-| Books (the files) | IndexedDB `reader` → `books` |
-| Reading position | IndexedDB → `progress` |
-| Highlights | IndexedDB → `highlights` |
+| Books (file + title, author, extracted cover) | IndexedDB `reader` → `books` |
+| Reading position and percent | IndexedDB → `progress` |
+| Highlights (PDF rectangles and EPUB annotations) | IndexedDB → `highlights` |
 | Font/size/theme settings | `localStorage` (`readerSettings`) |
 
 `navigator.storage.persist()` is requested on the first import so the browser
@@ -70,15 +88,19 @@ your files if you need backups.
 
 ```
 public/               the app (no build step)
-  index.html          markup: library, reader, settings sheet, marker bar
-  app.js              all logic: storage, EPUB & PDF readers, gestures
-  style.css           themes and layout, RTL
-  sw.js               offline shell cache
+  index.html          markup: landing/library, reader, sheets, modals, highlights
+  app.js              all logic: storage, covers, EPUB & PDF readers, gestures
+  style.css           themes and layout, bookshelf, RTL
+  manifest.json       PWA manifest (standalone, icons, theme colours)
+  icons/              app icons: SVG source + PNG 192/512/maskable/apple-touch
+  sw.js               offline shell cache (incl. manifest + icons)
   vendor/             pdf.js, epub.js, JSZip (self-hosted for offline use)
 tests/
   serve.mjs           dependency-free static server
   fixtures.mjs        generates synthetic EPUB/PDF test books
   e2e.mjs             browser smoke tests (puppeteer)
+  icons.mjs           regenerates public/icons PNGs from the SVG source
+  screenshots.mjs     regenerates docs/screenshots
 docs/architecture.md  how the reader works internally
 ```
 
@@ -93,6 +115,9 @@ reading text, canvas rendering, tap/pinch gestures, the horizontal lock,
 drawing and undoing highlights, and persistence across reloads. The fixture
 books are generated locally, so no copyrighted files are involved.
 
+`npm run icons` regenerates `public/icons/` from the inline SVG source, and
+`npm run screenshots` refreshes `docs/screenshots/`.
+
 ## Browser support
 
 Recent Chrome, Edge and Safari on desktop, and Chrome/Safari on Android and
@@ -102,15 +127,15 @@ iOS. Requires IndexedDB, service workers, `Intl.Segmenter` and canvas.
 
 - Highlights on PDFs are **rectangles** (marker style). Text selection is not
   available on scanned pages, which is most of the Arabic PDFs this was built for.
-- EPUB text highlighting is not implemented yet.
+- EPUB covers are only extracted when the archive declares one in its OPF
+  package (books without a declared cover fall back to generated cover art).
 - The UI is Arabic-only for now; the code is not localized.
 - Google Fonts are loaded from the network; offline falls back to system fonts.
 
 ## Roadmap
 
-- EPUB text highlighting (epub.js CFI annotations)
 - Optional table of contents / bookmarks
-- Web app manifest and icons for a true installed PWA
+- Reading statistics and finished-book shelf
 - UI localization (Arabic/English)
 - Optional OCR import for scanned PDFs (bring your own endpoint)
 

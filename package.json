@@ -21,7 +21,9 @@
   "scripts": {
     "dev": "node tests/serve.mjs",
     "test": "node --check public/app.js && node tests/e2e.mjs",
-    "fixtures": "node tests/fixtures.mjs"
+    "fixtures": "node tests/fixtures.mjs",
+    "icons": "node tests/icons.mjs",
+    "screenshots": "node tests/screenshots.mjs"
   },
   "devDependencies": {
     "jszip": "^3.10.2",

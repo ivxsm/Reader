@@ -10,11 +10,17 @@
    activates regardless. Previously one 404 in the atomic addAll() list
    discarded the entire install, silently leaving the app with no
    offline support at all. */
-const V = new URL(self.location.href).searchParams.get("v") || "35";
+const V = new URL(self.location.href).searchParams.get("v") || "39";
 const CACHE = "reader-shell-v" + V;
 const INDEX = `./index.html?v=${V}`;
 const CORE = [INDEX, `./app.js?v=${V}`, `./style.css?v=${V}`];
 const VENDOR = [
+  `./manifest.json?v=${V}`,
+  `./icons/icon.svg?v=${V}`,
+  `./icons/icon-192.png?v=${V}`,
+  `./icons/icon-512.png?v=${V}`,
+  `./icons/icon-maskable-512.png?v=${V}`,
+  `./icons/apple-touch-icon.png?v=${V}`,
   `./vendor/jszip.min.js?v=${V}`,
   `./vendor/epub.min.js?v=${V}`,
   `./vendor/pdf.min.mjs?v=${V}`,

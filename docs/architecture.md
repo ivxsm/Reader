@@ -10,17 +10,48 @@ Database `reader` (version 1) with three object stores:
 
 | Store | Key | Shape |
 |---|---|---|
-| `books` | `id` | `{ id, title, size, blob, addedAt }` — the file itself |
+| `books` | `id` | `{ id, title, author, cover, size, blob, addedAt }` — the file, editable metadata and optional cover JPEG data URL |
 | `progress` | `bookId` | `{ bookId, cfi, percent, updatedAt }` — `cfi` is an EPUB CFI or `page:N` for PDFs |
-| `highlights` | `id` (+ index `by_book`) | `{ id, bookId, page, rect, color, createdAt }` |
+| `highlights` | `id` (+ index `by_book`) | PDF: `{ id, bookId, kind? , page, rect, color, createdAt }`; EPUB: `{ id, bookId, kind: "cfi", cfi, color, createdAt }` |
 
 `rect` is normalised to the page: `{x, y, w, h}` in 0..1, so highlights survive
-zoom, re-renders and rotation. Settings live in `localStorage.readerSettings`.
+zoom, re-renders and rotation. Settings live in `localStorage.readerSettings`
+(theme is mirrored to `document.documentElement.dataset.theme` before first
+paint by an inline head script).
 
 `LocalStore` is the only storage implementation (`list`, `blob`, `add`,
-`remove`, `getProgress`, `saveProgress`). Adding another backend means
-implementing that interface — nothing else in the reader knows where bytes come
-from.
+`remove`, `update`, `getProgress`, `saveProgress`). `list()` merges each book's
+saved percentage from `progress` and tolerates older rows without `author` or
+`cover`. Adding another backend means implementing that interface — nothing
+else in the reader knows where bytes come from.
+
+## Covers and library
+
+Covers are extracted lazily after import: `queueCover()` pushes `{id, file}`
+and `pumpCoverQueue()` processes one job at a time only while the library (not
+the reader) is visible, so extraction never competes with a test or a reading
+session. EPUB covers are located via the OPF (`meta[name=cover]`,
+`properties="cover-image"`, an id matching `/cover/i`, or the first image) and
+decoded from the zip with JSZip; PDFs render page 1 with pdf.js. Both are
+resized to a 480×720 JPEG (`fitCoverImage`: cover-crop for EPUB artwork, contain
+for PDF pages so headers aren't cut off) and stored in `books.cover`. Any
+failure is swallowed and the shelf shows deterministic gradient placeholder art
+(`.cover-art[data-p="0..5"]`) with the title initials.
+
+Editing a book patches only `title`, `author` and `cover` (`LocalStore.update`)
+so the stored blob is untouched; deleting asks for confirmation through the
+in-app `askConfirm()` modal, not `confirm()`.
+
+## Installable PWA
+
+`public/manifest.json` declares the standalone app (`Reader — قارئ الكتب
+العربية`), theme/background colours and PNG/SVG icons under `public/icons/`.
+iOS-specific meta tags (`apple-mobile-web-app-*`, `apple-touch-icon`) sit in
+`index.html`. `beforeinstallprompt` is captured so the install sheet can offer
+a one-tap native prompt; otherwise `installGuide()` derives platform-specific
+steps from the user agent (Safari iOS, Android browsers, desktop). The install
+sheet is reachable from the topbar, the empty-library landing page and the
+settings sheet, and hides itself when running standalone.
 
 ## EPUB reader
 
@@ -118,12 +149,18 @@ Each page wrapper contains a `.hl-layer` above the canvas. `renderPdfPage()`
 always re-appends that layer after replacing the canvas, so highlights survive
 zoom re-renders. Drawing normalises coordinates against the page's bounding box,
 writes to IndexedDB, and pushes onto an in-session undo stack (`add` and
-`delete` actions both undoable).
+`delete` actions both undoable). The floating `#hlBar` adds redo, a toggleable
+eraser (touchstart deletes the topmost highlight under the finger), and
+six colours; any new action clears the redo stack. EPUB highlights are
+epub.js annotations stored as CFI rows; tapping an annotation while the eraser
+is active removes it and pushes the same undoable `delete` action. Highlights
+are read back when opening the book and persisted to the `highlights` store.
 
 ## Service worker
 
-`sw.js` precaches the shell (versioned URLs) and serves cache-first with a
-network fallback, refreshing entries in the background. The asset version
+`sw.js` precaches the shell (versioned URLs), including the manifest and app
+icons, and serves cache-first with a network fallback, refreshing entries in
+the background. The asset version
 lives once in `index.html` (`window.__READER_V__`); the page registers
 `sw.js?v=<VERSION>` and the worker derives its cache name and precache URLs
 from that query, so they cannot skew. Install is non-atomic: the core shell

@@ -3,13 +3,28 @@
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no"/>
-<title>Reader</title>
+<title>Reader — قارئ الكتب العربية دون اتصال</title>
+<meta name="description" content="قارئ EPUB و PDF عربي يعمل دون إنترنت. مكتبتك وتظليلاتك تبقى على جهازك — بلا حساب ولا رفع."/>
+<meta name="theme-color" content="#f6f1e8"/>
+<meta name="apple-mobile-web-app-capable" content="yes"/>
+<meta name="mobile-web-app-capable" content="yes"/>
+<meta name="apple-mobile-web-app-status-bar-style" content="default"/>
+<meta name="apple-mobile-web-app-title" content="Reader"/>
+<link rel="manifest" href="manifest.json?v=39"/>
+<link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png?v=39"/>
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png?v=39"/>
 <!-- Single asset version source: app.js, lazy vendor scripts, and the
      service worker registration all derive their ?v= from this value.
      The stylesheet/script tags below repeat it as a literal; keep them in sync when bumping. -->
-<script>window.__READER_V__ = "38";</script>
-<link rel="icon" href="data:,"/>
-<link rel="stylesheet" href="style.css?v=38"/>
+<script>
+  window.__READER_V__ = "39";
+  /* Paint the saved theme before the first frame (no light flash). */
+  try {
+    var s = JSON.parse(localStorage.getItem("readerSettings") || "null");
+    document.documentElement.dataset.theme = (s && s.theme) || "sepia";
+  } catch (e) { document.documentElement.dataset.theme = "sepia"; }
+</script>
+<link rel="stylesheet" href="style.css?v=39"/>
 <link rel="preconnect" href="https://fonts.googleapis.com"/>
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
 <link href="https://fonts.googleapis.com/css2?family=Amiri:ital,wght@0,400;0,700;1,400&family=Noto+Naskh+Arabic:wght@400;500;700&family=Tajawal:wght@400;500;700&family=Reem+Kufi:wght@400;700&display=swap" rel="stylesheet"/>
@@ -19,101 +34,226 @@
 <body>
 
 <!-- ===== Library ===== -->
-<div id="library">
-  <header class="bar">
-    <h1>مكتبتي</h1>
-    <button id="uploadBtn" class="primary">＋ إضافة كتاب</button>
-    <input id="fileInput" type="file" accept=".epub,.pdf,application/epub+zip,application/pdf" multiple hidden/>
+<div id="library" class="library">
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="21" height="21" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 7.5c-1.7-1.3-4-1.8-6.2-1.7-.6 0-1 .5-1 1.1v9.4c0 .7.6 1.2 1.3 1.1 1.9-.2 3.9.2 5.4 1.2.3.2.7.2 1 0 1.5-1 3.5-1.4 5.4-1.2.7.1 1.3-.4 1.3-1.1V6.9c0-.6-.4-1.1-1-1.1-2.2-.1-4.5.4-6.2 1.7Z"/>
+          <path d="M12 7.5v11"/>
+        </svg>
+      </span>
+      <div class="brand-text">
+        <h1>مكتبتي</h1>
+        <span id="libCount" class="lib-count">مكتبة على هذا الجهاز</span>
+      </div>
+    </div>
+    <div class="topbar-actions">
+      <button id="installBtn" class="icon-btn" type="button" aria-label="تثبيت التطبيق على الشاشة الرئيسية" title="تثبيت التطبيق" hidden>
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v11"/><path d="m7.5 9.5 4.5 4.5 4.5-4.5"/><path d="M5 19.5h14"/></svg>
+      </button>
+      <button id="themeBtn" class="icon-btn" type="button" aria-label="تغيير المظهر" title="تغيير المظهر">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.2 5.2l1.4 1.4M17.4 17.4l1.4 1.4M18.8 5.2l-1.4 1.4M6.6 17.4l-1.4 1.4"/></svg>
+      </button>
+      <button id="uploadBtn" class="primary-btn" type="button">
+        <svg class="plus" viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+        <span>إضافة كتاب</span>
+      </button>
+    </div>
   </header>
-  <main id="bookList" class="books"></main>
+
+  <main class="library-scroll">
+    <div id="bookList" class="shelf"></div>
+  </main>
+
+  <input id="fileInput" type="file" accept=".epub,.pdf,application/epub+zip,application/pdf" multiple hidden/>
 </div>
 
 <!-- ===== Reader ===== -->
 <div id="reader" hidden>
   <header class="bar reader-bar">
-    <button id="backBtn" class="icon">→</button>
+    <button id="backBtn" class="icon-btn" type="button" aria-label="رجوع إلى المكتبة">→</button>
     <span id="bookTitle" class="book-title"></span>
+    <button id="readerThemeBtn" class="icon-btn small" type="button" aria-label="تغيير المظهر">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2"/></svg>
+    </button>
   </header>
+  <div class="read-progress" aria-hidden="true"><span id="pbar"></span></div>
   <div id="viewer"></div>
   <footer class="bar reader-footer">
-    <button id="settingsBtn" class="footer-btn" aria-label="الإعدادات">
+    <button id="settingsBtn" class="footer-btn" type="button" aria-label="الإعدادات">
       <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
     </button>
-    <span id="percent">0%</span>
-    <button id="lockBtn" class="footer-btn" hidden>🔓</button>
-    <button id="markerBtn" class="footer-btn" hidden>🖍</button>
+    <span id="percent" class="percent">0%</span>
+    <button id="lockBtn" class="footer-btn" type="button" aria-label="قفل التمرير الأفقي" aria-pressed="false" hidden>
+      <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="10" width="15" height="10" rx="2.4"/><path d="M8.2 10V7.4a3.8 3.8 0 0 1 7.6 0V10"/></svg>
+    </button>
+    <button id="markerBtn" class="footer-btn" type="button" aria-label="التظليل" aria-pressed="false">
+      <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m8.6 13.4 6.9-6.9 3.4 3.4-6.9 6.9H8.6z"/><path d="M15.5 6.5 18 4l2 2-2.5 2.5"/><path d="M5 20h14"/></svg>
+    </button>
     <span id="ver" class="ver"></span>
   </footer>
 
-  <div id="hlBar" class="hl-bar" hidden>
-    <button class="hl-dot" data-color="yellow"></button>
-    <button class="hl-dot" data-color="green"></button>
-    <button class="hl-dot" data-color="pink"></button>
-    <button class="hl-dot" data-color="blue"></button>
-    <button id="hlUndo" class="hl-undo" disabled>↩︎ تراجع</button>
-    <button id="hlDone">تم</button>
+  <!-- Floating highlighter toolbar -->
+  <div id="hlBar" class="hl-bar" hidden role="toolbar" aria-label="أدوات التظليل">
+    <div class="hl-colors" role="group" aria-label="لون التظليل">
+      <button class="hl-dot" type="button" data-color="yellow" aria-label="أصفر"></button>
+      <button class="hl-dot" type="button" data-color="green" aria-label="أخضر"></button>
+      <button class="hl-dot" type="button" data-color="pink" aria-label="وردي"></button>
+      <button class="hl-dot" type="button" data-color="blue" aria-label="أزرق"></button>
+      <button class="hl-dot" type="button" data-color="orange" aria-label="برتقالي"></button>
+      <button class="hl-dot" type="button" data-color="purple" aria-label="بنفسجي"></button>
+    </div>
+    <span class="hl-sep" aria-hidden="true"></span>
+    <button id="hlErase" class="hl-tool" type="button" aria-label="ممحاة" aria-pressed="false" title="ممحاة">
+      <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m8 18 9.5-9.5a2 2 0 0 0 0-2.8l-1.2-1.2a2 2 0 0 0-2.8 0L4 14l4 4Z"/><path d="M9.5 8.5 15.5 14.5"/><path d="M8 18h11"/></svg>
+    </button>
+    <button id="hlUndo" class="hl-tool" type="button" aria-label="تراجع" disabled title="تراجع">
+      <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 14.5 4.5 9.5l5-5"/><path d="M4.5 9.5h8.7a6.3 6.3 0 0 1 0 12.6H8"/></svg>
+    </button>
+    <button id="hlRedo" class="hl-tool" type="button" aria-label="إعادة" disabled title="إعادة">
+      <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m14.5 14.5 5-5-5-5"/><path d="M19.5 9.5h-8.7a6.3 6.3 0 0 0 0 12.6H16"/></svg>
+    </button>
+    <button id="hlDone" class="hl-done" type="button">تم</button>
   </div>
 
   <div id="settingsSheet" class="sheet" hidden>
     <div class="sheet-handle"></div>
+    <div class="sheet-head">
+      <span class="sheet-title">الإعدادات</span>
+      <button class="icon-btn small" id="settingsClose" type="button" aria-label="إغلاق">✕</button>
+    </div>
 
     <div class="row" id="rowSize">
       <span class="label">حجم الخط</span>
       <div class="stepper">
-        <button data-step="size" data-dir="-1">−</button>
+        <button data-step="size" data-dir="-1" type="button" aria-label="أصغر">−</button>
         <span id="fontSizeVal">20</span>
-        <button data-step="size" data-dir="1">＋</button>
+        <button data-step="size" data-dir="1" type="button" aria-label="أكبر">＋</button>
       </div>
     </div>
 
     <div class="row" id="rowLine">
       <span class="label">تباعد الأسطر</span>
       <div class="stepper">
-        <button data-step="line" data-dir="-1">−</button>
+        <button data-step="line" data-dir="-1" type="button" aria-label="أقل">−</button>
         <span id="lineHeightVal">1.8</span>
-        <button data-step="line" data-dir="1">＋</button>
+        <button data-step="line" data-dir="1" type="button" aria-label="أكثر">＋</button>
       </div>
     </div>
 
     <div class="row" id="rowEpubStep">
       <span class="label">خطوة تمرير EPUB باللمس</span>
       <div class="stepper">
-        <button data-step="epubstep" data-dir="-1">−</button>
+        <button data-step="epubstep" data-dir="-1" type="button" aria-label="أقل">−</button>
         <span id="epubStepVal">50%</span>
-        <button data-step="epubstep" data-dir="1">＋</button>
+        <button data-step="epubstep" data-dir="1" type="button" aria-label="أكثر">＋</button>
       </div>
     </div>
 
     <div class="row" id="rowFont">
       <span class="label">الخط</span>
       <div class="chips" id="fontChips">
-        <button data-font="amiri" style="font-family:'Amiri',serif">أميري</button>
-        <button data-font="naskh" style="font-family:'Noto Naskh Arabic',serif">نسخ</button>
-        <button data-font="tajawal" style="font-family:'Tajawal',sans-serif">تجوّل</button>
-        <button data-font="kufi" style="font-family:'Reem Kufi',sans-serif">كوفي</button>
-        <button data-font="system" style="font-family:-apple-system,sans-serif">النظام</button>
+        <button data-font="amiri" type="button" style="font-family:'Amiri',serif">أميري</button>
+        <button data-font="naskh" type="button" style="font-family:'Noto Naskh Arabic',serif">نسخ</button>
+        <button data-font="tajawal" type="button" style="font-family:'Tajawal',sans-serif">تجوّل</button>
+        <button data-font="kufi" type="button" style="font-family:'Reem Kufi',sans-serif">كوفي</button>
+        <button data-font="system" type="button" style="font-family:-apple-system,sans-serif">النظام</button>
       </div>
     </div>
 
     <div class="row" id="rowStep" hidden>
       <span class="label">مقدار النزول باللمس</span>
       <div class="stepper">
-        <button data-step="pstep" data-dir="-1">−</button>
+        <button data-step="pstep" data-dir="-1" type="button" aria-label="أقل">−</button>
         <span id="stepVal">85%</span>
-        <button data-step="pstep" data-dir="1">＋</button>
+        <button data-step="pstep" data-dir="1" type="button" aria-label="أكثر">＋</button>
       </div>
     </div>
 
     <div class="row">
       <span class="label">المظهر</span>
       <div class="chips" id="themeChips">
-        <button data-theme="light">فاتح</button>
-        <button data-theme="sepia">ورقي</button>
-        <button data-theme="dark">داكن</button>
+        <button data-theme="light" type="button">فاتح</button>
+        <button data-theme="sepia" type="button">ورقي</button>
+        <button data-theme="dark" type="button">داكن</button>
       </div>
+    </div>
+
+    <div class="row" id="rowInstall">
+      <span class="label">التطبيق</span>
+      <button id="settingsInstall" class="ghost-btn small" type="button">تثبيت على الشاشة الرئيسية</button>
     </div>
   </div>
 </div>
+
+<!-- ===== Edit book sheet ===== -->
+<div id="editSheet" class="modal" hidden>
+  <div class="modal-backdrop" data-close></div>
+  <div class="sheet modal-sheet" role="dialog" aria-modal="true" aria-labelledby="editTitleLabel">
+    <div class="sheet-handle"></div>
+    <div class="sheet-head">
+      <h2 id="editTitleLabel" class="sheet-title">تعديل الكتاب</h2>
+      <button class="icon-btn small" type="button" data-close aria-label="إغلاق">✕</button>
+    </div>
+
+    <div class="edit-body">
+      <button id="coverPick" class="cover-pick" type="button" aria-label="تغيير غلاف الكتاب">
+        <span id="coverPreview" class="cover-preview"></span>
+        <span class="cover-pick-badge">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8.5A2.5 2.5 0 0 1 6.5 6h1.2l.9-1.4c.3-.4.8-.6 1.3-.6h4.2c.5 0 1 .2 1.3.6l.9 1.4h1.2A2.5 2.5 0 0 1 20 8.5v8A2.5 2.5 0 0 1 17.5 19h-11A2.5 2.5 0 0 1 4 16.5z"/><circle cx="12" cy="12.4" r="3.2"/></svg>
+          تغيير الغلاف
+        </span>
+      </button>
+      <input id="coverInput" type="file" accept="image/*" hidden/>
+
+      <div class="edit-fields">
+        <label class="field">
+          <span>اسم الكتاب</span>
+          <input id="titleInput" type="text" autocomplete="off" maxlength="120" placeholder="اسم الكتاب"/>
+        </label>
+        <label class="field">
+          <span>المؤلف <em>اختياري</em></span>
+          <input id="authorInput" type="text" autocomplete="off" maxlength="80" placeholder="اسم المؤلف"/>
+        </label>
+        <button id="coverReset" class="text-btn" type="button">إزالة الغلاف واستخدام الغلاف الافتراضي</button>
+      </div>
+    </div>
+
+    <div class="sheet-actions">
+      <button id="editDelete" class="danger-btn" type="button">حذف الكتاب</button>
+      <button id="editSave" class="primary-btn" type="button">حفظ</button>
+    </div>
+  </div>
+</div>
+
+<!-- ===== Install guide ===== -->
+<div id="installSheet" class="modal" hidden>
+  <div class="modal-backdrop" data-close></div>
+  <div class="sheet modal-sheet" role="dialog" aria-modal="true" aria-labelledby="installTitle">
+    <div class="sheet-handle"></div>
+    <div class="sheet-head">
+      <h2 id="installTitle" class="sheet-title">ثبّت Reader كتطبيق</h2>
+      <button class="icon-btn small" type="button" data-close aria-label="إغلاق">✕</button>
+    </div>
+    <div id="installBody" class="install-body"></div>
+  </div>
+</div>
+
+<!-- ===== Confirm ===== -->
+<div id="confirmModal" class="modal" hidden>
+  <div class="modal-backdrop" data-close></div>
+  <div class="sheet modal-sheet confirm-sheet" role="alertdialog" aria-modal="true" aria-labelledby="confirmTitle" aria-describedby="confirmBody">
+    <h2 id="confirmTitle" class="confirm-title">حذف الكتاب؟</h2>
+    <p id="confirmBody" class="confirm-body"></p>
+    <div class="sheet-actions">
+      <button id="confirmCancel" class="ghost-btn" type="button">إلغاء</button>
+      <button id="confirmOk" class="danger-btn" type="button">حذف</button>
+    </div>
+  </div>
+</div>
+
+<div id="toasts" class="toasts" aria-live="polite" aria-atomic="false"></div>
 
 <div id="swBadge" class="sw-badge" hidden>
   <span></span>
@@ -121,7 +261,7 @@
 </div>
 
 <!-- Keep ?v in sync with window.__READER_V__ above: app.js is cached ~4h by the CDN -->
-<script src="app.js?v=38"></script>
+<script src="app.js?v=39"></script>
 <script>
   if ("serviceWorker" in navigator) {
     var hadController = !!navigator.serviceWorker.controller;
@@ -131,7 +271,7 @@
         location.reload();
       }
     });
-    navigator.serviceWorker.register("sw.js?v=" + (window.__READER_V__ || "38")).then(function (reg) {
+    navigator.serviceWorker.register("sw.js?v=" + (window.__READER_V__ || "39")).then(function (reg) {
       reg.addEventListener("updatefound", function () { console.log("[sw] update found"); });
     }).catch(function (err) {
       console.error("[sw] registration failed", err);
