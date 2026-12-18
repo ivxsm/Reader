@@ -1,4 +1,4 @@
-/* Offline shell cache: the app (html/js/css/vendor) works with no network.
+/* Offline shell cache: the app (html/js/css/fonts/vendor) works with no network.
    Books, progress and highlights live in IndexedDB, never here.
 
    The asset version is derived from the ?v= on this script's own URL
@@ -10,10 +10,30 @@
    activates regardless. Previously one 404 in the atomic addAll() list
    discarded the entire install, silently leaving the app with no
    offline support at all. */
-const V = new URL(self.location.href).searchParams.get("v") || "42";
+const V = new URL(self.location.href).searchParams.get("v") || "43";
 const CACHE = "reader-shell-v" + V;
 const INDEX = `./index.html?v=${V}`;
-const CORE = [INDEX, `./app.js?v=${V}`, `./style.css?v=${V}`];
+const CORE = [INDEX, `./app.js?v=${V}`, `./style.css?v=${V}`, `./fonts/fonts.css?v=${V}`];
+// fonts.css uses these same unversioned relative URLs in every document.
+// The versioned cache name still rotates the complete set on an app update.
+const FONT_FILES = [
+  "./fonts/google/amiri-regular.ttf",
+  "./fonts/google/amiri-bold.ttf",
+  "./fonts/google/amiri-italic.ttf",
+  "./fonts/google/noto-naskh-arabic-regular.ttf",
+  "./fonts/google/noto-naskh-arabic-medium.ttf",
+  "./fonts/google/noto-naskh-arabic-bold.ttf",
+  "./fonts/google/reem-kufi-regular.ttf",
+  "./fonts/google/reem-kufi-bold.ttf",
+  "./fonts/google/tajawal-regular.ttf",
+  "./fonts/google/tajawal-medium.ttf",
+  "./fonts/google/tajawal-bold.ttf",
+  "./fonts/thmanyah/thmanyahserifdisplay-Light.otf",
+  "./fonts/thmanyah/thmanyahserifdisplay-Regular.otf",
+  "./fonts/thmanyah/thmanyahserifdisplay-Medium.otf",
+  "./fonts/thmanyah/thmanyahserifdisplay-Bold.otf",
+  "./fonts/thmanyah/thmanyahserifdisplay-Black.otf",
+];
 const VENDOR = [
   `./manifest.json?v=${V}`,
   `./icons/icon.svg?v=${V}`,
@@ -27,6 +47,7 @@ const VENDOR = [
   `./vendor/pdf.worker.min.mjs?v=${V}`,
   `./vendor/wasm/jbig2.wasm?v=${V}`,
   `./vendor/wasm/openjpeg.wasm?v=${V}`,
+  ...FONT_FILES,
 ];
 
 self.addEventListener("install", (e) => {

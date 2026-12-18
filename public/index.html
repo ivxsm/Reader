@@ -10,24 +10,22 @@
 <meta name="mobile-web-app-capable" content="yes"/>
 <meta name="apple-mobile-web-app-status-bar-style" content="default"/>
 <meta name="apple-mobile-web-app-title" content="Reader"/>
-<link rel="manifest" href="manifest.json?v=42"/>
-<link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png?v=42"/>
-<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png?v=42"/>
+<link rel="manifest" href="manifest.json?v=43"/>
+<link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png?v=43"/>
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png?v=43"/>
 <!-- Single asset version source: app.js, lazy vendor scripts, and the
      service worker registration all derive their ?v= from this value.
      The stylesheet/script tags below repeat it as a literal; keep them in sync when bumping. -->
 <script>
-  window.__READER_V__ = "42";
+  window.__READER_V__ = "43";
   /* Paint the saved theme before the first frame (no light flash). */
   try {
     var s = JSON.parse(localStorage.getItem("readerSettings") || "null");
     document.documentElement.dataset.theme = (s && s.theme) || "sepia";
   } catch (e) { document.documentElement.dataset.theme = "sepia"; }
 </script>
-<link rel="stylesheet" href="style.css?v=42"/>
-<link rel="preconnect" href="https://fonts.googleapis.com"/>
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
-<link href="https://fonts.googleapis.com/css2?family=Amiri:ital,wght@0,400;0,700;1,400&family=Noto+Naskh+Arabic:wght@400;500;700&family=Tajawal:wght@400;500;700&family=Reem+Kufi:wght@400;700&display=swap" rel="stylesheet"/>
+<link rel="stylesheet" href="fonts/fonts.css?v=43"/>
+<link rel="stylesheet" href="style.css?v=43"/>
 <!-- Vendor libraries (jszip/epub/pdf) are NOT loaded here: app.js injects
      each one lazily when a book of that format first opens. -->
 </head>
@@ -160,6 +158,7 @@
         <button data-font="naskh" type="button" style="font-family:'Noto Naskh Arabic',serif">نسخ</button>
         <button data-font="tajawal" type="button" style="font-family:'Tajawal',sans-serif">تجوّل</button>
         <button data-font="kufi" type="button" style="font-family:'Reem Kufi',sans-serif">كوفي</button>
+        <button data-font="thmanyah" type="button" style="font-family:'Thmanyah Serif Display',serif">ثمانية</button>
         <button data-font="system" type="button" style="font-family:-apple-system,sans-serif">النظام</button>
       </div>
     </div>
@@ -263,7 +262,7 @@
 </div>
 
 <!-- Keep ?v in sync with window.__READER_V__ above: app.js is cached ~4h by the CDN -->
-<script src="app.js?v=42"></script>
+<script src="app.js?v=43"></script>
 <script>
   if ("serviceWorker" in navigator) {
     var hadController = !!navigator.serviceWorker.controller;
@@ -273,7 +272,7 @@
         location.reload();
       }
     });
-    navigator.serviceWorker.register("sw.js?v=" + (window.__READER_V__ || "42")).then(function (reg) {
+    navigator.serviceWorker.register("sw.js?v=" + (window.__READER_V__ || "43")).then(function (reg) {
       reg.addEventListener("updatefound", function () { console.log("[sw] update found"); });
     }).catch(function (err) {
       console.error("[sw] registration failed", err);

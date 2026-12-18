@@ -11,8 +11,9 @@ is no server, no account, and no upload.
 **EPUB**
 - Continuous vertical scrolling like the PDF reader, RTL-correct tap zones
   (left = advance a screen in Arabic), horizontal swipe to advance/retreat
-- Handles books built for Arabic: font, size and line-spacing controls,
-  reading position saved per book
+- Handles books built for Arabic: six font choices (five self-hosted families,
+  including Thmanyah Serif Display, plus the system font), size and line-spacing
+  controls, and reading position saved per book
 - **Text highlights** in six colours with undo/redo and an eraser, stored on-device
 - Repairs EPUBs produced by PDF converters that store Arabic as visual-order
   presentation forms (the classic "disconnected letters" bug)
@@ -41,8 +42,8 @@ undo/redo. Plain taps never delete a highlight; only the explicit eraser does.
   to iOS Safari, Android Chrome and desktop, and a native install prompt when
   the browser offers one
 - Local library in IndexedDB with persistent-storage request
-- Works fully offline (service worker precaches the shell, manifest, icons and
-  vendor libraries)
+- Works fully offline (service worker precaches the shell, manifest, icons,
+  vendor libraries and reading fonts)
 - Light, sepia and dark themes with a one-tap cycle button; Arabic UI, RTL
   throughout, custom confirm dialogs and toasts instead of browser alerts
 
@@ -102,9 +103,10 @@ public/               the app (no build step)
   index.html          markup: landing/library, reader, sheets, modals, highlights
   app.js              all logic: storage, covers, EPUB & PDF readers, gestures
   style.css           themes and layout, bookshelf, RTL
+  fonts/              self-hosted reading fonts, shared with EPUB iframes
   manifest.json       PWA manifest (standalone, icons, theme colours)
   icons/              app icons: SVG source + PNG 192/512/maskable/apple-touch
-  sw.js               offline shell cache (incl. manifest + icons)
+  sw.js               offline shell cache (incl. manifest, icons + fonts)
   vendor/             pdf.js, epub.js, JSZip (self-hosted for offline use)
 tests/
   serve.mjs           dependency-free static server
@@ -141,7 +143,6 @@ iOS. Requires IndexedDB, service workers, `Intl.Segmenter` and canvas.
 - EPUB covers are only extracted when the archive declares one in its OPF
   package (books without a declared cover fall back to generated cover art).
 - The UI is Arabic-only for now; the code is not localized.
-- Google Fonts are loaded from the network; offline falls back to system fonts.
 
 ## Roadmap
 

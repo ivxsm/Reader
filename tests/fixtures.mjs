@@ -1,8 +1,8 @@
 /* Generates tiny synthetic test books (no copyrighted content):
    - fixtures/sample.epub       : 3 Arabic chapters, RTL spine
-   - fixtures/styled.epub       : same book, but paragraphs carry their own
-                                  font-size/line-height CSS like real books
-                                  (regression fixture for the font-size bug)
+   - fixtures/styled.epub       : same book, but paragraphs and headings carry
+                                  their own font CSS like real books
+                                  (regression fixture for font controls)
    - fixtures/broken-spine.epub : same book with a dangling <itemref>, the way
                                   converted/OCR'd epubs ship; must still open
    - fixtures/sample.pdf        : 20 pages of simple text
@@ -46,13 +46,14 @@ async function makeEpub({ danglingSpine = false, styled = false } = {}) {
   for (const n of chapters) {
     const body = Array.from({ length: 12 }, (_, i) => `<p>الفصل ${n} — السطر ${i + 1}. ${ARABIC}</p>`).join("\n");
     // The styled variant mimics real-world books: absolute paragraph sizes
-    // in the book's own CSS, which used to defeat the reader's font-size
-    // setting (it only restyled <body>, and inheritance loses).
-    const bookCss = styled ? `<style>p{font-size:12pt !important;line-height:1.2 !important}</style>` : "";
+    // and explicit family rules in the book's own CSS, which used to defeat
+    // the reader's font controls (body inheritance loses to direct rules).
+    const bookCss = styled ? `<style>p,h1{font-family:'Times New Roman' !important}p{font-size:12pt !important;line-height:1.2 !important}</style>` : "";
+    const heading = styled ? "<h1>عنوان الفصل</h1>" : "";
     zip.file(`chapter${n}.xhtml`, `<?xml version="1.0" encoding="utf-8"?>
 <html xmlns="http://www.w3.org/1999/xhtml" dir="rtl" xml:lang="ar">
 <head><title>الفصل ${n}</title>${bookCss}</head>
-<body>${body}</body></html>`);
+<body>${heading}${body}</body></html>`);
   }
   return zip.generateAsync({ type: "nodebuffer", mimeType: "application/epub+zip" });
 }

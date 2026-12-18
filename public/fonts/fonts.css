@@ -1,0 +1,123 @@
+/* Self-hosted reading fonts. This stylesheet is loaded by both the app and
+   each EPUB chapter iframe; keep the URLs relative to this file so the same
+   rules work in either document. Font files are intentionally unversioned:
+   the service worker cache name versions the whole font set. */
+
+@font-face {
+  font-family: "Amiri";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("./google/amiri-regular.ttf") format("truetype");
+}
+@font-face {
+  font-family: "Amiri";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("./google/amiri-bold.ttf") format("truetype");
+}
+@font-face {
+  font-family: "Amiri";
+  font-style: italic;
+  font-weight: 400;
+  font-display: swap;
+  src: url("./google/amiri-italic.ttf") format("truetype");
+}
+
+@font-face {
+  font-family: "Noto Naskh Arabic";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("./google/noto-naskh-arabic-regular.ttf") format("truetype");
+}
+@font-face {
+  font-family: "Noto Naskh Arabic";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("./google/noto-naskh-arabic-medium.ttf") format("truetype");
+}
+@font-face {
+  font-family: "Noto Naskh Arabic";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("./google/noto-naskh-arabic-bold.ttf") format("truetype");
+}
+
+@font-face {
+  font-family: "Reem Kufi";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("./google/reem-kufi-regular.ttf") format("truetype");
+}
+@font-face {
+  font-family: "Reem Kufi";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("./google/reem-kufi-bold.ttf") format("truetype");
+}
+
+@font-face {
+  font-family: "Tajawal";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("./google/tajawal-regular.ttf") format("truetype");
+}
+@font-face {
+  font-family: "Tajawal";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("./google/tajawal-medium.ttf") format("truetype");
+}
+@font-face {
+  font-family: "Tajawal";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("./google/tajawal-bold.ttf") format("truetype");
+}
+
+/* Thmanyah Serif Display, supplied by the project owner. The five original
+   OTFs are unmodified; their copyright and license notices are in licenses/. */
+@font-face {
+  font-family: "Thmanyah Serif Display";
+  font-style: normal;
+  font-weight: 300;
+  font-display: swap;
+  src: url("./thmanyah/thmanyahserifdisplay-Light.otf") format("opentype");
+}
+@font-face {
+  font-family: "Thmanyah Serif Display";
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url("./thmanyah/thmanyahserifdisplay-Regular.otf") format("opentype");
+}
+@font-face {
+  font-family: "Thmanyah Serif Display";
+  font-style: normal;
+  font-weight: 500;
+  font-display: swap;
+  src: url("./thmanyah/thmanyahserifdisplay-Medium.otf") format("opentype");
+}
+@font-face {
+  font-family: "Thmanyah Serif Display";
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url("./thmanyah/thmanyahserifdisplay-Bold.otf") format("opentype");
+}
+@font-face {
+  font-family: "Thmanyah Serif Display";
+  font-style: normal;
+  font-weight: 900;
+  font-display: swap;
+  src: url("./thmanyah/thmanyahserifdisplay-Black.otf") format("opentype");
+}

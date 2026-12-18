@@ -83,9 +83,15 @@ toward them and far ones are trimmed). Consequences:
   `themes.fontSize()` sets an inline style on `<body>` only, and a book's own
   `p { font-size: … }` rule beats anything inherited from body. `applyEpubCss()`
   therefore injects a `<style id="reader-epub-css">` into every chapter,
-  targeting the text elements with `!important` (headings get multipliers of
-  the chosen size); `applyToRendition()` rescales `scrollTop` by the
-  height ratio so the reading position survives a size change.
+  targeting paragraphs, headings and other text elements with `!important`;
+  `applyToRendition()` rescales `scrollTop` by the height ratio so the reading
+  position survives a size change.
+- **Self-hosted fonts**: `public/fonts/fonts.css` is loaded by the parent app
+  and injected into each chapter iframe by `ensureEpubFontStylesheet()`.
+  Parent `@font-face` rules do not cross iframe boundaries, so this shared
+  stylesheet is what makes family changes affect the actual glyphs. Amiri,
+  Noto Naskh Arabic, Reem Kufi, Tajawal and all five Thmanyah Serif Display
+  weights are local files, precached by the service worker for offline use.
 - Direction comes from the spine's `page-progression-direction`; when absent,
   Arabic books default to RTL so tap zones and page order are right.
 
@@ -170,9 +176,9 @@ opening the book and persisted to the `highlights` store.
 
 ## Service worker
 
-`sw.js` precaches the shell (versioned URLs), including the manifest and app
-icons, and serves cache-first with a network fallback, refreshing entries in
-the background. The asset version
+`sw.js` precaches the shell (versioned URLs), including the manifest, app
+icons and self-hosted reading fonts, and serves cache-first with a network
+fallback, refreshing entries in the background. The asset version
 lives once in `index.html` (`window.__READER_V__`); the page registers
 `sw.js?v=<VERSION>` and the worker derives its cache name and precache URLs
 from that query, so they cannot skew. Install is non-atomic: the core shell

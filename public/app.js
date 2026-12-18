@@ -3,13 +3,14 @@
 const $ = (s) => document.querySelector(s);
 /* Single asset version: index.html sets window.__READER_V__ before app.js
    runs; sw.js derives its cache name from the ?v= on its own script URL. */
-const APP_VERSION = "v" + (window.__READER_V__ || "42");
+const APP_VERSION = "v" + (window.__READER_V__ || "43");
 
 const FONTS = {
   amiri: "'Amiri', serif",
   naskh: "'Noto Naskh Arabic', serif",
   tajawal: "'Tajawal', sans-serif",
   kufi: "'Reem Kufi', sans-serif",
+  thmanyah: "'Thmanyah Serif Display', 'Amiri', serif",
   system: "-apple-system, 'SF Arabic', sans-serif",
 };
 const THEMES = {
@@ -765,13 +766,15 @@ function cycleTheme() {
    Fix: inject our own <style> into every chapter iframe, targeting the
    text elements themselves with !important, appended last in <head>.
    Headings keep a multiplier of the chosen size; inline elements inherit
-   from their block so emphasis sizes survive. */
+   from their block so emphasis sizes survive. The shared font stylesheet
+   is injected too: @font-face rules in the parent do not cross iframe
+   boundaries, which previously made family changes cosmetic only. */
 function epubCssText() {
   const s = settings.fontSize, lh = settings.lineHeight;
   const fam = FONTS[settings.fontFamily] || FONTS.amiri;
   const th = (THEMES[settings.theme] || THEMES.sepia).body;
   const size = (n) => Math.round(s * n) + "px";
-  const text = "body p, body div, body li, body td, body th, body blockquote, body section, body article, body figcaption, body dt, body dd";
+  const text = "body p, body div, body li, body td, body th, body blockquote, body section, body article, body figcaption, body dt, body dd, body h1, body h2, body h3, body h4, body h5, body h6";
   const inline = "body span, body a, body em, body strong, body b, body i, body u, body font";
   return [
     `html, body { font-family: ${fam} !important; font-size: ${s}px !important; line-height: ${lh} !important; touch-action: none; -webkit-touch-callout: none; background: ${th.background} !important; color: ${th.color} !important; }`,
@@ -790,8 +793,23 @@ function epubCssText() {
     `body sup, body sub { font-size: ${size(0.75)} !important; line-height: 1 !important; }`,
   ].join("\n");
 }
+function epubFontStylesheetUrl() {
+  return new URL(`fonts/fonts.css?v=${APP_VERSION.slice(1)}`, document.baseURI).href;
+}
+function ensureEpubFontStylesheet(doc) {
+  const href = epubFontStylesheetUrl();
+  let link = doc.querySelector("link[data-reader-fonts]");
+  if (!link) {
+    link = doc.createElement("link");
+    link.rel = "stylesheet";
+    link.setAttribute("data-reader-fonts", "true");
+    doc.head.appendChild(link);
+  }
+  if (link.getAttribute("href") !== href) link.setAttribute("href", href);
+}
 function applyEpubCss(doc) {
   if (!doc || !doc.head || !doc.body) return;
+  ensureEpubFontStylesheet(doc);
   let st = doc.getElementById("reader-epub-css");
   if (!st) {
     st = doc.createElement("style");

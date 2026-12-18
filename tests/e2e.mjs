@@ -394,6 +394,60 @@ try {
   const fs0 = await pFontSize();
   await page.evaluate(() => document.querySelector("#settingsBtn").click());
   await sleep(300);
+
+  console.log("epub font family");
+  const epubFontState = (family) => page.evaluate(async (name) => {
+    const d = document.querySelector("#viewer iframe").contentDocument;
+    const p = d.querySelector("p"), h = d.querySelector("h1");
+    let loaded = [];
+    try { loaded = await d.fonts.load(`20px "${name}"`, "هذا نص تجريبي لفحص الخط"); } catch (e) {}
+    const c = d.createElement("canvas").getContext("2d");
+    c.font = `20px "${name}"`;
+    return {
+      paragraph: p ? d.defaultView.getComputedStyle(p).fontFamily : "",
+      heading: h ? d.defaultView.getComputedStyle(h).fontFamily : "",
+      loaded: loaded.map((f) => f.status),
+      width: c.measureText("هذا نص تجريبي لفحص الخط").width,
+      stylesheet: d.querySelector("link[data-reader-fonts]")?.href || "",
+      links: d.querySelectorAll("link[data-reader-fonts]").length,
+    };
+  }, family);
+  const amiriFont = await epubFontState("Amiri");
+  await page.evaluate(() => document.querySelector('[data-font="thmanyah"]').click());
+  await sleep(200);
+  const thmanyahFont = await epubFontState("Thmanyah Serif Display");
+  check("epub font chips apply real local fonts to paragraphs and headings",
+    thmanyahFont.paragraph.includes("Thmanyah Serif Display")
+      && thmanyahFont.heading.includes("Thmanyah Serif Display")
+      && thmanyahFont.loaded.length > 0 && thmanyahFont.loaded.every((s) => s === "loaded")
+      && thmanyahFont.stylesheet.includes("/fonts/fonts.css") && thmanyahFont.links === 1
+      && Math.abs(thmanyahFont.width - amiriFont.width) > 1,
+    JSON.stringify({ amiriWidth: amiriFont.width, thmanyahFont }));
+
+  const thmanyahWeights = await page.evaluate(async () => {
+    const d = document.querySelector("#viewer iframe").contentDocument;
+    const result = {};
+    for (const weight of [300, 400, 500, 700, 900]) {
+      try {
+        const faces = await d.fonts.load(`${weight} 20px "Thmanyah Serif Display"`, "هذا نص تجريبي");
+        result[weight] = faces.length > 0 && faces.every((f) => f.status === "loaded");
+      } catch (e) { result[weight] = false; }
+    }
+    return result;
+  });
+  check("all five Thmanyah weights load", Object.values(thmanyahWeights).every(Boolean), JSON.stringify(thmanyahWeights));
+
+  await page.evaluate(() => document.querySelector('[data-font="tajawal"]').click());
+  await sleep(200);
+  const tajawalFont = await epubFontState("Tajawal");
+  check("epub existing font choices also load inside iframes",
+    tajawalFont.paragraph.includes("Tajawal") && tajawalFont.loaded.length > 0
+      && tajawalFont.loaded.every((s) => s === "loaded")
+      && Math.abs(tajawalFont.width - thmanyahFont.width) > 1,
+    JSON.stringify(tajawalFont));
+  await page.evaluate(() => document.querySelector('[data-font="amiri"]').click());
+  await sleep(200);
+
   for (let i = 0; i < 4; i++) {
     await page.evaluate(() => document.querySelector('[data-step="size"][data-dir="1"]').click());
     await sleep(250);

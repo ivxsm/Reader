@@ -20,6 +20,8 @@ const TYPES = {
   ".pdf": "application/pdf",
   ".webmanifest": "application/manifest+json",
   ".wasm": "application/wasm",
+  ".otf": "font/otf",
+  ".ttf": "font/ttf",
 };
 
 function normalizeHost(value) {
