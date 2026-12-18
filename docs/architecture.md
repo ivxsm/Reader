@@ -79,6 +79,13 @@ toward them and far ones are trimmed). Consequences:
   in code.
 - The iframe is scaled by pinch zoom, so `clientX` must be mapped through
   `frameElement.getBoundingClientRect()` before testing tap zones.
+- **Zoomed scrolling**: at scale `s`, `applyZoom()` gives the container a
+  layout height of `viewerHeight / s`, so its scaled scrollport remains one
+  viewer high. Vertical touch and wheel movement update the real `scrollTop`
+  (divided by `s` for 1:1 visual tracking), preserving chapter loading,
+  progress and the actual end-of-book range. Horizontal movement uses the
+  transform's x translation; the shared lock button disables that movement in
+  EPUB and persists as `epubLockX`, while PDF keeps its separate scroll lock.
 - Font size/family/line-height cannot rely on epub.js body overrides:
   `themes.fontSize()` sets an inline style on `<body>` only, and a book's own
   `p { font-size: … }` rule beats anything inherited from body. `applyEpubCss()`

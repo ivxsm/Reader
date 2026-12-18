@@ -120,6 +120,67 @@ try {
   const scaled = await page.$eval("#viewer .epub-container", (e) => e.style.transform);
   check("epub pinch zooms the page", /scale\(([\d.]+)\)/.test(scaled) && Number(/scale\(([\d.]+)\)/.exec(scaled)[1]) > 1.1, scaled || "no transform");
 
+  console.log("epub zoom scrolling and lock");
+  check("epub lock button is visible", await page.$eval("#lockBtn", (e) => !e.hidden && getComputedStyle(e).display !== "none"));
+  const zoomScrollState = () => page.evaluate(() => {
+    const b = document.querySelector("#viewer .epub-container"), v = document.querySelector("#viewer");
+    return {
+      top: b.scrollTop, max: b.scrollHeight - b.clientHeight,
+      boxHeight: b.getBoundingClientRect().height, viewerHeight: v.clientHeight,
+      x: epubState.zoom.x, scale: epubState.zoom.s, lockX: epubState.lockX,
+      transform: b.style.transform,
+    };
+  });
+  // Earlier gesture checks leave the book near its end; start this regression
+  // with a full downward range so it measures scrolling rather than that setup.
+  await page.evaluate(() => { const b = document.querySelector("#viewer .epub-container"); if (b) b.scrollTop = 0; });
+  await sleep(500);
+  const zoom0 = await zoomScrollState();
+  await drag(195, 700, 195, 200);
+  const zoom1 = await zoomScrollState();
+  check("epub zoomed drag uses the real vertical scroll range",
+    zoom0.max > 0 && Math.abs(zoom0.boxHeight - zoom0.viewerHeight) < 2 && zoom1.top > zoom0.top + 50,
+    JSON.stringify({ before: zoom0, after: zoom1 }));
+
+  await page.evaluate(() => document.querySelector("#lockBtn").click());
+  const locked0 = await zoomScrollState();
+  await drag(300, 400, 100, 400);
+  const locked1 = await zoomScrollState();
+  await drag(195, 700, 195, 200);
+  const locked2 = await zoomScrollState();
+  const lockPressed = await page.$eval("#lockBtn", (e) => e.getAttribute("aria-pressed"));
+  check("epub lock blocks horizontal pan but not vertical scrolling",
+    lockPressed === "true" && locked2.lockX && locked1.x === locked0.x && locked2.top > locked1.top + 50,
+    JSON.stringify({ locked0, locked1, locked2, lockPressed }));
+
+  // Keep the lock on while repeatedly dragging toward the end. This used to
+  // stop after one viewport with scrollTop stuck at zero.
+  const zoomDrag = async () => {
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 195, y: 750 }] });
+    for (let k = 1; k <= 4; k++) {
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchMove", touchPoints: [{ x: 195, y: 750 - 600 * k / 4 }] });
+    }
+    await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+    await sleep(50);
+  };
+  let bottom = locked2;
+  for (let i = 0; i < 30 && bottom.top < bottom.max - 2; i++) {
+    await zoomDrag();
+    bottom = await zoomScrollState();
+  }
+  check("epub zoomed scrolling reaches the end of the book",
+    bottom.max > 0 && bottom.top > locked2.top && bottom.top >= bottom.max - 2,
+    JSON.stringify(bottom));
+
+  await page.evaluate(() => document.querySelector("#lockBtn").click());
+  await pinch(195, 400, 240, 90);
+  await page.evaluate(() => { const b = document.querySelector("#viewer .epub-container"); if (b) b.scrollTop = 0; });
+  await sleep(500);
+  const reset = await zoomScrollState();
+  check("epub zoom out restores the normal scrollport",
+    Math.abs(reset.scale - 1) < 0.01 && reset.transform === "" && Math.abs(reset.boxHeight - reset.viewerHeight) < 2,
+    JSON.stringify(reset));
+
   console.log("epub markers");
   await page.evaluate(() => document.querySelector("#markerBtn").click());
   await sleep(300);

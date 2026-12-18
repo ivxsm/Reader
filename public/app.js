@@ -3,7 +3,7 @@
 const $ = (s) => document.querySelector(s);
 /* Single asset version: index.html sets window.__READER_V__ before app.js
    runs; sw.js derives its cache name from the ?v= on its own script URL. */
-const APP_VERSION = "v" + (window.__READER_V__ || "43");
+const APP_VERSION = "v" + (window.__READER_V__ || "44");
 
 const FONTS = {
   amiri: "'Amiri', serif",
@@ -1557,34 +1557,51 @@ async function openBook(id) {
     anns: new Map(),
     undo: [], redo: [],
     zoom: { s: 1, x: 0, y: 0 },
+    lockX: localStorage.getItem("epubLockX") === "1",
   };
+  updateLockButton(epubState.lockX);
 
   /* ----- zoom: scale the epub container, same feel as the PDF reader ----- */
   const epubBox = () => viewer.querySelector(".epub-container");
   const applyZoom = () => {
-    const box = epubBox(); if (!box) return;
+    const box = epubBox(); if (!box || !epubState) return;
     const z = epubState.zoom;
+    if (box.__readerBaseHeight == null) box.__readerBaseHeight = box.style.height || "100%";
+    const zoomed = z.s > 1;
     box.style.transformOrigin = "0 0";
-    const zoomed = !(z.s === 1 && !z.x && !z.y);
-    box.style.transform = zoomed ? `translate(${z.x}px, ${z.y}px) scale(${z.s})` : "";
+    // Transforming a full-height scroller makes its lower content unreachable:
+    // the parent clips the scaled scrollport. Give it a layout height of H/s so
+    // its scaled height is exactly H, then vertical movement can use scrollTop
+    // all the way to the real end of the book (and epub.js keeps loading pages).
+    box.style.height = zoomed ? `${viewer.clientHeight / z.s}px` : box.__readerBaseHeight;
+    box.style.transform = zoomed ? `translate(${z.x}px, 0px) scale(${z.s})` : "";
     // Permanent will-change promotes the scroller to its own layer even at
     // scale 1, which degrades iOS momentum scrolling. Hint only while zoomed.
     box.style.willChange = zoomed ? "transform" : "";
   };
   const clampZoom = () => {
-    const z = epubState.zoom, w = viewer.clientWidth, h = viewer.clientHeight;
+    const z = epubState.zoom, w = viewer.clientWidth;
     if (z.s <= 1) { z.s = 1; z.x = 0; z.y = 0; return; }
     z.x = Math.min(0, Math.max(w - w * z.s, z.x));
-    z.y = Math.min(0, Math.max(h - h * z.s, z.y));
+    z.y = 0; // vertical position belongs to the real scrollport, not a transform
+  };
+  const clampScroll = (top) => {
+    const box = epubBox();
+    return box ? Math.max(0, Math.min(top, box.scrollHeight - box.clientHeight)) : 0;
   };
   const zoomTo = (scale, at) => {
-    const z = epubState.zoom;
+    const box = epubBox(), z = epubState.zoom;
     const next = Math.min(4, Math.max(1, scale));
     if (next === z.s) return;
-    z.x = at.x - (at.x - z.x) * (next / z.s);
-    z.y = at.y - (at.y - z.y) * (next / z.s);
+    const previous = z.s, top = box ? box.scrollTop : 0;
+    // Preserve the pinch anchor vertically by moving the actual scrollport.
+    // This keeps progress, chapter loading and the end-of-book range intact.
+    const nextTop = box ? top + at.y * (1 / previous - 1 / next) : 0;
+    if (!epubState.lockX) z.x = at.x - (at.x - z.x) * (next / previous);
+    z.y = 0;
     z.s = next;
     clampZoom(); applyZoom();
+    if (box) box.scrollTop = clampScroll(nextTop);
   };
 
   /* ----- highlights: epub.js CFI annotations over the selected text ----- */
@@ -1698,12 +1715,18 @@ async function openBook(id) {
       const t = e.touches[0];
       const dx = t.clientX - start.x, dy = t.clientY - start.y;
       if (epubState.zoom.s > 1) {
-        // Zoomed in: one finger pans the page instead of turning it.
+        // Zoomed in: horizontal movement pans only when unlocked; vertical
+        // movement always drives the real scrollport, divided by the scale so
+        // the content follows the finger 1:1 instead of hitting a transform clamp.
         if (e.cancelable) e.preventDefault(); mode = "pan"; moved = true;
-        epubState.zoom.x += t.clientX - last.x;
-        epubState.zoom.y += t.clientY - last.y;
+        const stepX = t.clientX - last.x, stepY = t.clientY - last.y;
+        if (!epubState.lockX && stepX) {
+          epubState.zoom.x += stepX;
+          clampZoom(); applyZoom();
+        }
+        const box = epubBox();
+        if (box && stepY) box.scrollTop -= stepY / epubState.zoom.s;
         last = { x: t.clientX, y: t.clientY };
-        clampZoom(); applyZoom();
         return;
       }
       // Vertical drag: drive the container from JS. The chapter iframe is
@@ -1781,11 +1804,14 @@ async function openBook(id) {
     // Chrome otherwise scrolls the ancestor container itself *in
     // addition* to this handler, doubling every wheel notch.
     doc.addEventListener("wheel", (e) => {
-      if (!rendition || pdfState || epubState.zoom.s > 1) return;
+      if (!rendition || pdfState) return;
       const box = epubBox();
       if (!box) return;
       e.preventDefault();
-      box.scrollTop += e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
+      const delta = e.deltaMode === 1 ? e.deltaY * 33 : e.deltaY;
+      // Use the same real scroll range at every zoom level; dividing by the
+      // scale keeps wheel movement visually consistent with touch panning.
+      box.scrollTop += delta / (epubState.zoom.s || 1);
     }, { passive: false });
 
     // Desktop: drag to turn pages, drag-select still marks text. This also
@@ -2037,6 +2063,12 @@ function retintPdfPages() {
   renderVisiblePdf();
 }
 
+function updateLockButton(on) {
+  const lb = $("#lockBtn"); if (!lb) return;
+  lb.classList.toggle("on", !!on);
+  lb.setAttribute("aria-pressed", String(!!on));
+  lb.setAttribute("aria-label", on ? "إلغاء قفل التمرير الأفقي" : "قفل التمرير الأفقي");
+}
 function viewerClass(pdf) {
   $("#viewer").classList.toggle("pdf", pdf);
   document.body.classList.toggle("pdf-mode", pdf);
@@ -2045,7 +2077,8 @@ function viewerClass(pdf) {
   $("#rowFont").hidden = pdf;
   $("#rowStep").hidden = !pdf;
   $("#rowEpubStep").hidden = pdf;
-  $("#lockBtn").hidden = !pdf;
+  $("#lockBtn").hidden = false; // horizontal pan lock is useful in EPUB too
+  updateLockButton(pdf ? pdfLockX() : !!(epubState && epubState.lockX));
   // Markers work in both modes: rects on PDF pages, CFI annotations in EPUB.
   $("#markerBtn").hidden = false;
 }
@@ -2517,7 +2550,7 @@ function pdfTurn(dir) {
   }
 }
 
-/* Horizontal scroll lock: long-press the middle of the screen → popup. */
+/* Horizontal scroll lock: PDF scroll range, or EPUB horizontal zoom pan. */
 function pdfLockX() { return localStorage.getItem("pdfLockX") === "1"; }
 function setLockX(on) {
   const st = pdfState; if (!st) return;
@@ -2538,14 +2571,18 @@ function setLockX(on) {
   }
   if (on) localStorage.setItem("pdfLockX", "1");
   else localStorage.setItem("pdfLockX", "");
-  const lb = $("#lockBtn");
-  if (lb) {
-    lb.classList.toggle("on", on);
-    lb.setAttribute("aria-pressed", String(on));
-    lb.setAttribute("aria-label", on ? "إلغاء قفل التمرير الأفقي" : "قفل التمرير الأفقي");
-  }
+  updateLockButton(on);
 }
-$("#lockBtn").addEventListener("click", () => setLockX(!pdfLockX()));
+function setEpubLockX(on) {
+  const st = epubState; if (!st) return;
+  st.lockX = !!on;
+  localStorage.setItem("epubLockX", on ? "1" : "");
+  updateLockButton(st.lockX);
+}
+$("#lockBtn").addEventListener("click", () => {
+  if (pdfState) setLockX(!pdfLockX());
+  else if (epubState) setEpubLockX(!epubState.lockX);
+});
 
 /* Immersive reading: long-press the middle to hide/show the bars. */
 function toggleImmersive() {

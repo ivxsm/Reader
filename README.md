@@ -14,6 +14,8 @@ is no server, no account, and no upload.
 - Handles books built for Arabic: six font choices (five self-hosted families,
   including Thmanyah Serif Display, plus the system font), size and line-spacing
   controls, and reading position saved per book
+- Pinch zoom preserves full-book vertical scrolling; the lock button limits
+  horizontal panning without blocking vertical reading
 - **Text highlights** in six colours with undo/redo and an eraser, stored on-device
 - Repairs EPUBs produced by PDF converters that store Arabic as visual-order
   presentation forms (the classic "disconnected letters" bug)
@@ -124,8 +126,9 @@ npm test
 ```
 
 Runs a syntax check and a real-browser suite: importing an EPUB and a PDF,
-reading text, canvas rendering, tap/pinch gestures, the horizontal lock,
-drawing and undoing highlights, and persistence across reloads. The fixture
+reading text, canvas rendering, tap/pinch gestures, zoomed EPUB scrolling and
+both horizontal lock modes, drawing and undoing highlights, and persistence
+across reloads. The fixture
 books are generated locally, so no copyrighted files are involved.
 
 `npm run icons` regenerates `public/icons/` from the inline SVG source, and
