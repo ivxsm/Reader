@@ -127,8 +127,13 @@ scrolling `#viewer`.
   by `PDF_MAX_CANVAS_SIDE`/`PDF_MAX_CANVAS_PX` so iOS cannot drop a page.
 - **Theme tint** is baked into each page raster when it is painted (pdf.js
   resets `ctx.filter` itself, so the finished page is blitted through a
-  filtered context). A CSS filter on multi-megapixel page canvases made iOS
-  re-composite them on every zoom and scroll frame.
+  filtered context). A 1×1 pixel probe verifies that canvas filters actually
+  work; browsers that expose but ignore `ctx.filter` (notably Safari) use
+  canvas compositing instead — inversion/luminosity for dark and
+  colour/saturation for sepia — rather than a full-page CSS filter, which made
+  iOS re-composite multi-megapixel canvases on every zoom and scroll frame.
+  `themeVersion` and `dirty` tracking discard stale in-flight renders, retry
+  them under the current theme, and retint offscreen pages when revisited.
 - **Horizontal lock** removes the horizontal scroll range entirely: the wrapper
   is offset with a negative margin equal to the saved `scrollLeft`, and
   `overflow-x: hidden` plus `touch-action: pan-y` prevent any sideways panning.
@@ -147,14 +152,21 @@ middle tap toggles immersive mode. While the marker overlay is active
 
 Each page wrapper contains a `.hl-layer` above the canvas. `renderPdfPage()`
 always re-appends that layer after replacing the canvas, so highlights survive
-zoom re-renders. Drawing normalises coordinates against the page's bounding box,
-writes to IndexedDB, and pushes onto an in-session undo stack (`add` and
-`delete` actions both undoable). The floating `#hlBar` adds redo, a toggleable
-eraser (touchstart deletes the topmost highlight under the finger), and
-six colours; any new action clears the redo stack. EPUB highlights are
-epub.js annotations stored as CFI rows; tapping an annotation while the eraser
-is active removes it and pushes the same undoable `delete` action. Highlights
-are read back when opening the book and persisted to the `highlights` store.
+zoom re-renders. Drawing uses Pointer Events for touch, mouse and pen, captures
+the active pointer, and normalises coordinates against the page's bounding box.
+Additional pointers and cancelled gestures remove the draft instead of leaving
+it stuck. Plain taps are non-destructive; only the explicit eraser deletes the
+topmost highlight under the pointer. Actions write to IndexedDB and push onto
+an in-session undo stack (`add` and `delete` actions both undoable).
+
+The floating `#hlBar` has 40px hit targets, two rows on phones and one on wider
+screens, six theme-aware colours, and undo/redo; any new action clears the redo
+stack. Shortcuts are `H` (marker), `1`–`6` (colour), `E` (eraser), `Esc` (exit),
+and `Ctrl+Z` / `Ctrl+Shift+Z` (undo/redo). EPUB highlights are epub.js
+annotations stored as CFI rows; tapping one while the eraser is active removes
+it and pushes the same undoable `delete` action. Theme changes reapply annotation
+colours and blend modes without duplicating them. Highlights are read back when
+opening the book and persisted to the `highlights` store.
 
 ## Service worker
 

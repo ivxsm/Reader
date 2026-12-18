@@ -24,8 +24,12 @@ is no server, no account, and no upload.
   middle tap = immersive mode (hides the bars)
 - **Hard horizontal lock**: freeze the view sideways and read with taps only
 - **Marker highlights**: draw translucent rounded rectangles on any page (works
-  on scans too), six colours, a floating toolbar with eraser, undo/redo and
-  Ctrl+Z / Ctrl+Shift+Z, stored on-device
+  on scans too) with touch, mouse or pen, six colours, a floating toolbar with
+  eraser and undo/redo, stored on-device
+
+**Highlighter shortcuts (EPUB & PDF):** `H` toggles marker mode, `1`–`6` choose
+a colour, `E` toggles the eraser, `Esc` exits, and `Ctrl+Z` / `Ctrl+Shift+Z`
+undo/redo. Plain taps never delete a highlight; only the explicit eraser does.
 
 **Library & app**
 - **Bookshelf library**: each book shows a cover under which its title sits.
@@ -55,9 +59,16 @@ is no server, no account, and no upload.
 There is **no build step** — it is a static site.
 
 ```bash
-npm install      # only needed for the test suite (puppeteer)
-npm run dev      # serves ./public on http://localhost:5173
+npm install           # only needed for the test suite (puppeteer)
+npm run dev           # serves ./public on http://localhost:5173
+npm run dev -- --host # also prints LAN URLs for other devices
 ```
+
+`--host` listens on all interfaces and prints the available localhost and IPv4
+LAN URLs. `npm run dev --host` also works with current npm, but npm may warn about
+an unknown cli config; the `--` form passes the flag directly to the server.
+Use either form only on trusted networks — the dev server has no authentication.
+Without the flag, the server remains localhost-only.
 
 Any static server works:
 

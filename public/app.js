@@ -3,7 +3,7 @@
 const $ = (s) => document.querySelector(s);
 /* Single asset version: index.html sets window.__READER_V__ before app.js
    runs; sw.js derives its cache name from the ?v= on its own script URL. */
-const APP_VERSION = "v" + (window.__READER_V__ || "40");
+const APP_VERSION = "v" + (window.__READER_V__ || "42");
 
 const FONTS = {
   amiri: "'Amiri', serif",
@@ -161,20 +161,43 @@ const LocalStore = {
 
 /* ===== Marker highlights (always stored locally, never uploaded) ===== */
 
+const HL_COLOR_NAMES = ["yellow", "green", "pink", "blue", "orange", "purple"];
 const HL_COLORS = {
-  yellow: "rgba(255,214,74,.55)",
-  green: "rgba(150,220,130,.55)",
-  pink: "rgba(255,150,175,.55)",
-  blue: "rgba(130,195,255,.55)",
-  orange: "rgba(255,170,90,.55)",
-  purple: "rgba(190,155,255,.55)",
+  yellow: "rgba(217,180,91,.42)",
+  green: "rgba(120,169,141,.40)",
+  pink: "rgba(207,135,148,.38)",
+  blue: "rgba(115,153,196,.38)",
+  orange: "rgba(213,154,98,.40)",
+  purple: "rgba(165,139,196,.38)",
+};
+const HL_COLORS_DARK = {
+  yellow: "rgba(230,190,100,.44)",
+  green: "rgba(128,180,150,.42)",
+  pink: "rgba(216,145,158,.42)",
+  blue: "rgba(125,165,210,.42)",
+  orange: "rgba(222,165,110,.44)",
+  purple: "rgba(178,150,210,.42)",
 };
 
-/* SVG fills for EPUB annotations (epub.js draws them inside the section). */
+/* Shared by EPUB annotations and the toolbar's visual color dots. */
 const EPUB_HL_FILL = {
-  yellow: "#ffd64a", green: "#96dc82", pink: "#ff96af",
-  blue: "#82c3ff", orange: "#ffaa5a", purple: "#be9bff",
+  yellow: "#d9b45b", green: "#78a98d", pink: "#cf8794",
+  blue: "#7399c4", orange: "#d59a62", purple: "#a58bc4",
 };
+
+function hlFill(color) {
+  const palette = settings.theme === "dark" ? HL_COLORS_DARK : HL_COLORS;
+  return palette[color] || palette.yellow;
+}
+
+function epubHlOptions(color) {
+  const dark = settings.theme === "dark";
+  return {
+    fill: EPUB_HL_FILL[color] || EPUB_HL_FILL.yellow,
+    "fill-opacity": dark ? "0.40" : "0.36",
+    "mix-blend-mode": dark ? "screen" : "multiply",
+  };
+}
 
 /* A stored CFI can go stale when normalizeEpub rewrites text or repairs
    the spine. Registering it anyway makes epub.js log "No startContainer
@@ -205,13 +228,18 @@ function addEpubAnnotation(row) {
       // Clicking a mark with the eraser on removes it (see toggleEraser).
       () => { if (epubState && epubState.erasing) removeEpubHl(row); },
       "epub-hl",
-      {
-        fill: EPUB_HL_FILL[row.color] || EPUB_HL_FILL.yellow,
-        "fill-opacity": "0.42",
-        "mix-blend-mode": "multiply",
-      }
+      epubHlOptions(row.color)
     );
   } catch (e) { /* a stale CFI must never break the page */ }
+}
+
+function refreshEpubHighlightTheme() {
+  const st = epubState;
+  if (!st || !rendition) return;
+  for (const row of [...st.anns.values()]) {
+    try { rendition.annotations.remove(row.cfi, "highlight"); } catch (e) {}
+    addEpubAnnotation(row);
+  }
 }
 
 async function loadHighlights(bookId) {
@@ -241,7 +269,7 @@ function renderHighlights(st, page) {
     d.style.top = (h.rect.y * 100) + "%";
     d.style.width = (h.rect.w * 100) + "%";
     d.style.height = (h.rect.h * 100) + "%";
-    d.style.background = HL_COLORS[h.color] || HL_COLORS.yellow;
+    d.style.background = hlFill(h.color);
     return d;
   }));
 }
@@ -258,6 +286,9 @@ function refreshHlButtons(st) {
     const on = !!(st && st.erasing);
     er.classList.toggle("active", on);
     er.setAttribute("aria-pressed", String(on));
+  }
+  if (pdfState && pdfState.capture) {
+    pdfState.capture.style.cursor = pdfState.erasing ? "cell" : "crosshair";
   }
 }
 
@@ -356,11 +387,25 @@ function toggleEraser(on) {
   }
 }
 
+function positionPdfCapture(st) {
+  if (!st || !st.capture || !st.marker) return;
+  const r = st.viewer.getBoundingClientRect();
+  Object.assign(st.capture.style, {
+    top: r.top + "px", left: r.left + "px",
+    width: r.width + "px", height: r.height + "px",
+  });
+}
+
+window.addEventListener("resize", () => {
+  if (pdfState && pdfState.marker) positionPdfCapture(pdfState);
+});
+
 function toggleMarker(on) {
   if (!pdfState && epubState) {
     const st = epubState;
     st.marker = on == null ? !st.marker : on;
     if (!st.marker) st.erasing = false;
+    document.body.classList.toggle("hl-active", st.marker);
     $("#markerBtn").classList.toggle("active", st.marker);
     $("#markerBtn").setAttribute("aria-pressed", String(st.marker));
     $("#hlBar").hidden = !st.marker;
@@ -379,17 +424,13 @@ function toggleMarker(on) {
   const st = pdfState; if (!st || !st.capture) return;
   st.marker = on == null ? !st.marker : on;
   if (!st.marker) st.erasing = false;
+  document.body.classList.toggle("hl-active", st.marker);
+  if (!st.marker && st.cancelDraw) st.cancelDraw();
   $("#markerBtn").classList.toggle("active", st.marker);
   $("#markerBtn").setAttribute("aria-pressed", String(st.marker));
   $("#hlBar").hidden = !st.marker;
   st.capture.hidden = !st.marker;
-  if (st.marker) {
-    const r = st.viewer.getBoundingClientRect();
-    Object.assign(st.capture.style, {
-      top: r.top + "px", left: r.left + "px",
-      width: r.width + "px", height: r.height + "px",
-    });
-  }
+  positionPdfCapture(st);
   refreshHlDots();
   refreshHlButtons(st);
 }
@@ -397,29 +438,53 @@ function toggleMarker(on) {
 function refreshHlDots() {
   const st = pdfState || epubState;
   for (const d of $("#hlBar").querySelectorAll(".hl-dot")) {
-    d.classList.toggle("active", !!(st && d.dataset.color === st.color));
+    const on = !!(st && d.dataset.color === st.color);
+    d.classList.toggle("active", on);
+    d.setAttribute("aria-pressed", String(on));
   }
+}
+
+function selectHlColor(color) {
+  const st = pdfState || epubState;
+  if (!st || !HL_COLOR_NAMES.includes(color)) return;
+  st.color = color;
+  st.erasing = false;
+  localStorage.setItem("hlColor", color);
+  refreshHlDots();
+  refreshHlButtons(st);
 }
 
 $("#markerBtn").addEventListener("click", () => toggleMarker());
 $("#hlBar").addEventListener("click", (e) => {
   const dot = e.target.closest(".hl-dot");
-  if (dot) {
-    const st = pdfState || epubState; if (!st) return;
-    st.color = dot.dataset.color;
-    st.erasing = false;
-    localStorage.setItem("hlColor", st.color);
-    refreshHlDots();
-    refreshHlButtons(st);
-    return;
-  }
+  if (dot) { selectHlColor(dot.dataset.color); return; }
   if (e.target.closest("#hlErase")) { toggleEraser(); return; }
   if (e.target.closest("#hlUndo")) { undoHighlight(); return; }
   if (e.target.closest("#hlRedo")) { redoHighlight(); return; }
   if (e.target.closest("#hlDone")) toggleMarker(false);
 });
+function isTypingTarget(t) {
+  return !!(t && ((t.closest && t.closest("input, textarea, select, [contenteditable='true']")) || t.isContentEditable));
+}
+
 document.addEventListener("keydown", (e) => {
-  if (!(pdfState || epubState)) return;
+  const st = pdfState || epubState;
+  if (!st || isTypingTarget(e.target)) return;
+  const chromeOpen = !$("#settingsSheet").hidden || [...document.querySelectorAll(".modal")].some((m) => !m.hidden);
+  if (e.key === "Escape" && st.marker && !chromeOpen) {
+    e.preventDefault();
+    e.stopImmediatePropagation(); // leave marker mode before the generic Escape handler
+    toggleMarker(false);
+    return;
+  }
+  const plain = !e.ctrlKey && !e.metaKey && !e.altKey && !chromeOpen;
+  if (plain && (e.key === "h" || e.key === "H")) { e.preventDefault(); toggleMarker(); return; }
+  if (plain && st.marker && (e.key === "e" || e.key === "E")) { e.preventDefault(); toggleEraser(); return; }
+  if (plain && st.marker && /^[1-6]$/.test(e.key)) {
+    e.preventDefault();
+    selectHlColor(HL_COLOR_NAMES[Number(e.key) - 1]);
+    return;
+  }
   if ((e.ctrlKey || e.metaKey) && (e.key === "z" || e.key === "Z")) {
     e.preventDefault();
     if (e.shiftKey) redoHighlight(); else undoHighlight();
@@ -689,6 +754,7 @@ function cycleTheme() {
   settings.theme = next;
   saveSettings();
   if (pdfState) retintPdfPages(); // the tint lives in the raster
+  else if (epubState) refreshEpubHighlightTheme();
   toast("المظهر: " + themeLabel(next));
 }
 
@@ -1855,10 +1921,101 @@ function pdfThemeFilter() {
   } catch (e) { return ""; }
 }
 
+let canvasFilterSupport = null;
+function supportsCanvasFilter() {
+  if (canvasFilterSupport !== null) return canvasFilterSupport;
+  try {
+    const source = document.createElement("canvas");
+    source.width = source.height = 1;
+    const sctx = source.getContext("2d");
+    sctx.fillStyle = "#ffffff";
+    sctx.fillRect(0, 0, 1, 1);
+    const target = document.createElement("canvas");
+    target.width = target.height = 1;
+    const ctx = target.getContext("2d");
+    if (!ctx || !("filter" in ctx)) return (canvasFilterSupport = false);
+    ctx.filter = "invert(1)";
+    ctx.drawImage(source, 0, 0);
+    const d = ctx.getImageData(0, 0, 1, 1).data;
+    return (canvasFilterSupport = d[0] < 16 && d[1] < 16 && d[2] < 16 && d[3] > 0);
+  } catch (e) { return (canvasFilterSupport = false); }
+}
+
+function compositeFill(ctx, operation, color, alpha, w, h) {
+  ctx.save();
+  ctx.globalCompositeOperation = operation;
+  ctx.globalAlpha = alpha;
+  ctx.fillStyle = color;
+  ctx.fillRect(0, 0, w, h);
+  ctx.restore();
+}
+
+/* Canvas filters are missing or ignored in some browsers (notably Safari).
+   Keep the tint baked into the raster, but use compositing there instead of
+   falling back to a full-page CSS filter on every scroll and zoom frame. */
+function paintPdfTint(canvas, ctx, surface, tint, theme) {
+  const w = canvas.width, h = canvas.height;
+  ctx.save();
+  if ("filter" in ctx) ctx.filter = "none";
+  ctx.globalCompositeOperation = "source-over";
+  ctx.globalAlpha = 1;
+  ctx.clearRect(0, 0, w, h);
+  ctx.restore();
+  canvas.style.filter = "";
+
+  if (supportsCanvasFilter()) {
+    try {
+      ctx.filter = tint;
+      ctx.drawImage(surface, 0, 0);
+      ctx.filter = "none";
+      return;
+    } catch (e) {
+      if ("filter" in ctx) ctx.filter = "none";
+      ctx.globalCompositeOperation = "source-over";
+      ctx.globalAlpha = 1;
+      ctx.clearRect(0, 0, w, h);
+    }
+  }
+
+  if (theme === "dark") {
+    // Keep the original as the destination for hue/saturation, then invert
+    // the temporary surface in place. This needs only two full-page rasters,
+    // not a third temporary canvas on memory-constrained iOS devices.
+    ctx.drawImage(surface, 0, 0);
+    const sctx = surface.getContext("2d", { alpha: false });
+    if ("filter" in sctx) sctx.filter = "none";
+    sctx.globalCompositeOperation = "source-over";
+    sctx.globalAlpha = 1;
+    compositeFill(sctx, "difference", "#ffffff", 1, w, h);
+    ctx.save();
+    // Preserve the source hue/saturation where the browser supports it;
+    // otherwise this degrades to a plain, still-readable inverted page.
+    ctx.globalCompositeOperation = "luminosity";
+    ctx.drawImage(surface, 0, 0);
+    ctx.restore();
+    compositeFill(ctx, "source-over", "#000000", .08, w, h);
+    return;
+  }
+
+  if (theme === "sepia") {
+    ctx.drawImage(surface, 0, 0);
+    compositeFill(ctx, "color", "#b89b5e", .38, w, h);
+    compositeFill(ctx, "saturation", "#808080", .15, w, h);
+    compositeFill(ctx, "source-over", "#000000", .02, w, h);
+    return;
+  }
+
+  // Unknown future themes still get a visual tint rather than no tint.
+  canvas.style.filter = tint;
+  ctx.drawImage(surface, 0, 0);
+}
+
 function retintPdfPages() {
   const st = pdfState; if (!st) return;
+  st.themeVersion = (st.themeVersion || 0) + 1;
   st.renderedScale.clear();       // force a fresh raster with the new tint
-  st.dirty = new Set(st.rendered.keys());
+  st.dirty = new Set([...st.rendered.keys(), ...st.rendering]);
+  for (const page of st.hlByPage.keys()) renderHighlights(st, page);
   renderVisiblePdf();
 }
 
@@ -1923,7 +2080,8 @@ async function openPdf(id, buf) {
   const zoom = Math.min(PDF_ZOOM_MAX, Math.max(PDF_ZOOM_MIN, parseFloat(localStorage.getItem("pdfZoom")) || 1));
   const st = { id, doc, viewer, scroller, wraps: [], ratios: new Array(doc.numPages).fill(null),
                rendered: new Map(), renderedScale: new Map(), sharpenTimer: null,
-               rendering: new Set(), zoom, curPage: startPage, observer: null,
+               rendering: new Set(), dirty: new Set(), themeVersion: 0,
+               zoom, curPage: startPage, observer: null,
                marker: false, erasing: false, color: localStorage.getItem("hlColor") || "yellow",
                hlByPage: new Map(), capture: null, undo: [], redo: [] };
   pdfState = st;
@@ -1947,10 +2105,10 @@ async function openPdf(id, buf) {
   document.body.appendChild(capture);
   st.capture = capture;
 
-  const pageAt = (clientY) => {
+  const pageAt = (clientX, clientY) => {
     for (let i = 0; i < st.wraps.length; i++) {
       const r = st.wraps[i].getBoundingClientRect();
-      if (clientY >= r.top && clientY < r.bottom) return i + 1;
+      if (clientX >= r.left && clientX < r.right && clientY >= r.top && clientY < r.bottom) return i + 1;
       if (r.top > clientY) break;
     }
     return 0;
@@ -1977,50 +2135,64 @@ async function openPdf(id, buf) {
     pushHlAction(st, { type: "delete", hl: hit });
     if (navigator.vibrate) { try { navigator.vibrate([10, 40]); } catch (err) {} }
   };
-  capture.addEventListener("touchstart", (e) => {
-    if (!st.marker || e.touches.length !== 1) return;
-    const t = e.touches[0];
-    const page = pageAt(t.clientY);
+  const releaseDraw = (d) => {
+    if (!d || d.pointerId == null || !capture.hasPointerCapture) return;
+    try { if (capture.hasPointerCapture(d.pointerId)) capture.releasePointerCapture(d.pointerId); } catch (e) {}
+  };
+  const cancelDraw = () => {
+    if (!draw) return;
+    const d = draw; draw = null;
+    releaseDraw(d);
+    d.el.remove();
+    renderHighlights(st, d.page);
+  };
+  st.cancelDraw = cancelDraw;
+
+  // One pointer path for touch, mouse, and pen. Additional pointers cancel a
+  // draft instead of turning a pinch into an accidental highlight.
+  capture.addEventListener("pointerdown", (e) => {
+    if (!st.marker) return;
+    if (!e.isPrimary || draw) { cancelDraw(); return; }
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    const page = pageAt(e.clientX, e.clientY);
     if (!page) return;
-    e.preventDefault();
+    if (e.cancelable) e.preventDefault();
     const pr = st.wraps[page - 1].getBoundingClientRect();
     if (st.erasing) {
-      const hit = hitAt(page, (t.clientX - pr.left) / pr.width, (t.clientY - pr.top) / pr.height);
+      const hit = hitAt(page, (e.clientX - pr.left) / pr.width, (e.clientY - pr.top) / pr.height);
       if (hit) deletePdfHit(hit);
       return;
     }
-    draw = { page, pr, x0: t.clientX, y0: t.clientY, moved: false, rect: null, el: document.createElement("div") };
-    draw.el.className = "hl-rect";
-    draw.el.style.background = HL_COLORS[st.color] || HL_COLORS.yellow;
+    draw = {
+      pointerId: e.pointerId, page, pr, x0: e.clientX, y0: e.clientY,
+      moved: false, rect: null, el: document.createElement("div"),
+    };
+    draw.el.className = "hl-rect hl-rect-draft";
+    draw.el.style.background = hlFill(st.color);
     const layer = st.wraps[page - 1].querySelector(".hl-layer");
     if (layer) layer.appendChild(draw.el);
+    try { capture.setPointerCapture(e.pointerId); } catch (err) {}
   }, { passive: false });
-  capture.addEventListener("touchmove", (e) => {
-    if (!draw) return;
-    e.preventDefault();
-    const t = e.touches[0];
-    if (Math.abs(t.clientX - draw.x0) > 6 || Math.abs(t.clientY - draw.y0) > 6) draw.moved = true;
-    const r = normRect(draw, t);
+  capture.addEventListener("pointermove", (e) => {
+    if (!draw || e.pointerId !== draw.pointerId) return;
+    if (e.cancelable) e.preventDefault();
+    if (!e.isPrimary) { cancelDraw(); return; }
+    if (Math.abs(e.clientX - draw.x0) > 6 || Math.abs(e.clientY - draw.y0) > 6) draw.moved = true;
+    const r = normRect(draw, e);
     draw.rect = r;
     draw.el.style.left = (r.x * 100) + "%";
     draw.el.style.top = (r.y * 100) + "%";
     draw.el.style.width = (r.w * 100) + "%";
     draw.el.style.height = (r.h * 100) + "%";
   }, { passive: false });
-  capture.addEventListener("touchend", (e) => {
-    if (!draw) return;
-    e.preventDefault();
+  const finishDraw = (e, cancelled) => {
+    if (!draw || e.pointerId !== draw.pointerId) return;
+    if (e.cancelable) e.preventDefault();
     const d = draw; draw = null;
+    releaseDraw(d);
     d.el.remove();
-    const t = e.changedTouches[0];
-    const px = (t.clientX - d.pr.left) / d.pr.width;
-    const py = (t.clientY - d.pr.top) / d.pr.height;
-    if (!d.moved) {
-      // tap on an existing highlight removes it
-      const hit = hitAt(d.page, px, py);
-      if (hit) deletePdfHit(hit);
-      return;
-    }
+    // A plain tap is never destructive; only the explicit eraser deletes.
+    if (cancelled || !d.moved) { renderHighlights(st, d.page); return; }
     const r = d.rect;
     if (!r || r.w < 0.03 || r.h < 0.006) { renderHighlights(st, d.page); return; }
     const hl = {
@@ -2030,7 +2202,12 @@ async function openPdf(id, buf) {
     pdfAddHighlight(st, hl);
     pushHlAction(st, { type: "add", hl });
     if (navigator.vibrate) { try { navigator.vibrate(15); } catch (err) {} }
-  }, { passive: false });
+  };
+  capture.addEventListener("pointerup", (e) => finishDraw(e, false), { passive: false });
+  capture.addEventListener("pointercancel", (e) => finishDraw(e, true), { passive: false });
+  capture.addEventListener("lostpointercapture", (e) => {
+    if (draw && e.pointerId === draw.pointerId) cancelDraw();
+  });
 
   loadHighlights(id).then((list) => {
     for (const h of list) hlList(st, h.page).push(h);
@@ -2216,10 +2393,19 @@ function sizePdfPages(fast) {
 async function renderPdfPage(no, force, quick) {
   const st = pdfState;
   if (!st || st.rendering.has(no) || no < 1 || no > st.doc.numPages) return;
-  if (!force && st.rendered.has(no)) return;
+  if (!force && st.rendered.has(no) && !(st.dirty && st.dirty.has(no))) return;
   st.rendering.add(no);
+  const version = st.themeVersion || 0, theme = settings.theme, tint = pdfThemeFilter();
+  let retry = false;
+  const stale = () => {
+    if (pdfState === st && version === (st.themeVersion || 0) && theme === settings.theme) return false;
+    retry = true;
+    if (st.dirty) st.dirty.add(no);
+    return true;
+  };
   try {
     const page = await st.doc.getPage(no);
+    if (stale()) return;
     const vp1 = page.getViewport({ scale: 1 });
     st.ratios[no - 1] = vp1.height / vp1.width;
     const zoom = st.zoom;
@@ -2238,7 +2424,7 @@ async function renderPdfPage(no, force, quick) {
     // zooming out over sharp pages costs nothing and never flashes.
     const have = st.renderedScale.get(no);
     if (have != null && have >= scale * 0.98 && st.rendered.has(no)) {
-      st.rendering.delete(no); // a sharper canvas is already installed
+      if (st.dirty) st.dirty.delete(no); // the existing raster is already sharp enough
       return;
     }
     const vp = page.getViewport({ scale });
@@ -2246,21 +2432,14 @@ async function renderPdfPage(no, force, quick) {
     canvas.width = Math.floor(vp.width);
     canvas.height = Math.floor(vp.height);
     const ctx = canvas.getContext("2d", { alpha: false });
-    // Bake the reading theme into the raster: a CSS filter on a multi-megapixel
-    // page makes iOS re-composite it on every zoom and scroll frame, which is
-    // what turned a pinch release into a two second wait. pdf.js resets
-    // ctx.filter itself, so the tint is applied by blitting the finished page
-    // through a filtered context (tinted themes only; light renders directly).
-    const tint = pdfThemeFilter();
-    const tinted = tint && "filter" in ctx;
-    const surface = tinted ? document.createElement("canvas") : canvas;
-    if (tinted) { surface.width = canvas.width; surface.height = canvas.height; }
-    const paintCtx = tinted ? surface.getContext("2d", { alpha: false }) : ctx;
+    // Render tinted themes into a separate surface so both the native filter
+    // path and the compositing fallback can bake the result into the raster.
+    const surface = tint ? document.createElement("canvas") : canvas;
+    if (tint) { surface.width = canvas.width; surface.height = canvas.height; }
+    const paintCtx = tint ? surface.getContext("2d", { alpha: false }) : ctx;
     await page.render({ canvasContext: paintCtx, viewport: vp }).promise;
-    if (tinted) {
-      try { ctx.filter = tint; ctx.drawImage(surface, 0, 0); ctx.filter = "none"; }
-      catch (e) { ctx.drawImage(surface, 0, 0); }
-    }
+    if (stale()) return;
+    if (tint) paintPdfTint(canvas, ctx, surface, tint, theme);
     const wrap = st.wraps[no - 1];
     const layer = wrap.querySelector(".hl-layer");
     wrap.replaceChildren(canvas);
@@ -2277,8 +2456,18 @@ async function renderPdfPage(no, force, quick) {
         }
       }
     }
-  } catch (e) { /* a failed page render retries on the next intersection */ }
-  finally { st.rendering.delete(no); }
+  } catch (e) {
+    // A theme change can also reject an in-flight pdf.js render. Treat that
+    // like any other stale result so the visible page is not left dirty.
+    stale();
+  } finally {
+    st.rendering.delete(no);
+    // A theme change may have arrived while this page was rendering. Never
+    // install that stale raster; replace it with one from the current theme.
+    if (retry && pdfState === st && st.dirty && st.dirty.has(no)) {
+      renderPdfPage(no, true, quick);
+    }
+  }
 }
 
 /* Eased vertical scroll for tap actions (~420ms ease-in-out cubic).
@@ -2397,6 +2586,7 @@ function renderVisiblePdf(extra) {
 
 $("#backBtn").addEventListener("click", () => {
   if (pdfState) {
+    if (pdfState.cancelDraw) pdfState.cancelDraw();
     pdfState.observer.disconnect();
     if (pdfState.capture) pdfState.capture.remove();
     pdfState = null;
@@ -2407,6 +2597,7 @@ $("#backBtn").addEventListener("click", () => {
   if (rendition) { rendition.destroy(); rendition = null; }
   book = null; currentBookId = null; epubState = null;
   viewerClass(false);
+  document.body.classList.remove("hl-active");
   $("#reader").classList.remove("immersive");
   $("#reader").hidden = true;
   $("#settingsSheet").hidden = true;

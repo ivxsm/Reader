@@ -3,9 +3,11 @@
 import { createServer } from "node:http";
 import { readFile, stat } from "node:fs/promises";
 import { extname, join, normalize } from "node:path";
+import { networkInterfaces } from "node:os";
 import { fileURLToPath } from "node:url";
 
 const ROOT = fileURLToPath(new URL("../public", import.meta.url));
+const DEFAULT_HOST = "127.0.0.1";
 const TYPES = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
@@ -20,7 +22,50 @@ const TYPES = {
   ".wasm": "application/wasm",
 };
 
-export function serve(port = 0) {
+function normalizeHost(value) {
+  if (value === "false") return DEFAULT_HOST;
+  return !value || value === "true" ? "0.0.0.0" : value;
+}
+
+function hostFromArgs(argv, envHost) {
+  let host = DEFAULT_HOST, seen = false;
+  for (let i = 0; i < argv.length; i++) {
+    const arg = argv[i];
+    if (arg === "--host") {
+      seen = true;
+      const next = argv[i + 1];
+      if (next && !next.startsWith("-")) { host = next; i++; }
+      else host = "0.0.0.0";
+    } else if (arg.startsWith("--host=")) {
+      seen = true;
+      host = arg.slice("--host=".length);
+    }
+  }
+  // npm maps `npm run dev --host` to npm_config_host instead of argv.
+  if (!seen && envHost) host = envHost;
+  return normalizeHost(host);
+}
+
+function serverUrls(port, host) {
+  if (host === "localhost" || host === "127.0.0.1" || host === "::1") {
+    return [`http://localhost:${port}`];
+  }
+  if (host === "0.0.0.0" || host === "::") {
+    const urls = [`http://localhost:${port}`];
+    for (const addresses of Object.values(networkInterfaces())) {
+      for (const info of addresses || []) {
+        if (!info.internal && info.family === "IPv4") {
+          urls.push(`http://${info.address}:${port}`);
+        }
+      }
+    }
+    return urls;
+  }
+  const display = host.includes(":") ? `[${host}]` : host;
+  return [`http://${display}:${port}`];
+}
+
+export function serve(port = 0, host = DEFAULT_HOST) {
   const server = createServer(async (req, res) => {
     try {
       const url = new URL(req.url, "http://localhost");
@@ -41,11 +86,12 @@ export function serve(port = 0) {
     }
   });
   return new Promise((resolve) => {
-    server.listen(port, "127.0.0.1", () => resolve({ server, port: server.address().port }));
+    server.listen(port, host, () => resolve({ server, port: server.address().port }));
   });
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) {
-  const { port } = await serve(Number(process.env.PORT) || 5173);
-  console.log(`Reader dev server: http://localhost:${port}`);
+  const host = hostFromArgs(process.argv.slice(2), process.env.npm_config_host);
+  const { port } = await serve(Number(process.env.PORT) || 5173, host);
+  console.log(`Reader dev server: ${serverUrls(port, host).join("\n  ")}`);
 }

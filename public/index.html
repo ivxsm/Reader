@@ -10,21 +10,21 @@
 <meta name="mobile-web-app-capable" content="yes"/>
 <meta name="apple-mobile-web-app-status-bar-style" content="default"/>
 <meta name="apple-mobile-web-app-title" content="Reader"/>
-<link rel="manifest" href="manifest.json?v=40"/>
-<link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png?v=40"/>
-<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png?v=40"/>
+<link rel="manifest" href="manifest.json?v=42"/>
+<link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png?v=42"/>
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png?v=42"/>
 <!-- Single asset version source: app.js, lazy vendor scripts, and the
      service worker registration all derive their ?v= from this value.
      The stylesheet/script tags below repeat it as a literal; keep them in sync when bumping. -->
 <script>
-  window.__READER_V__ = "40";
+  window.__READER_V__ = "42";
   /* Paint the saved theme before the first frame (no light flash). */
   try {
     var s = JSON.parse(localStorage.getItem("readerSettings") || "null");
     document.documentElement.dataset.theme = (s && s.theme) || "sepia";
   } catch (e) { document.documentElement.dataset.theme = "sepia"; }
 </script>
-<link rel="stylesheet" href="style.css?v=40"/>
+<link rel="stylesheet" href="style.css?v=42"/>
 <link rel="preconnect" href="https://fonts.googleapis.com"/>
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
 <link href="https://fonts.googleapis.com/css2?family=Amiri:ital,wght@0,400;0,700;1,400&family=Noto+Naskh+Arabic:wght@400;500;700&family=Tajawal:wght@400;500;700&family=Reem+Kufi:wght@400;700&display=swap" rel="stylesheet"/>
@@ -88,7 +88,7 @@
     <button id="lockBtn" class="footer-btn" type="button" aria-label="قفل التمرير الأفقي" aria-pressed="false" hidden>
       <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="4.5" y="10" width="15" height="10" rx="2.4"/><path d="M8.2 10V7.4a3.8 3.8 0 0 1 7.6 0V10"/></svg>
     </button>
-    <button id="markerBtn" class="footer-btn" type="button" aria-label="التظليل" aria-pressed="false">
+    <button id="markerBtn" class="footer-btn" type="button" aria-label="التظليل" aria-keyshortcuts="H" title="التظليل (H)" aria-pressed="false">
       <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m8.6 13.4 6.9-6.9 3.4 3.4-6.9 6.9H8.6z"/><path d="M15.5 6.5 18 4l2 2-2.5 2.5"/><path d="M5 20h14"/></svg>
     </button>
     <span id="ver" class="ver"></span>
@@ -97,24 +97,26 @@
   <!-- Floating highlighter toolbar -->
   <div id="hlBar" class="hl-bar" hidden role="toolbar" aria-label="أدوات التظليل">
     <div class="hl-colors" role="group" aria-label="لون التظليل">
-      <button class="hl-dot" type="button" data-color="yellow" aria-label="أصفر"></button>
-      <button class="hl-dot" type="button" data-color="green" aria-label="أخضر"></button>
-      <button class="hl-dot" type="button" data-color="pink" aria-label="وردي"></button>
-      <button class="hl-dot" type="button" data-color="blue" aria-label="أزرق"></button>
-      <button class="hl-dot" type="button" data-color="orange" aria-label="برتقالي"></button>
-      <button class="hl-dot" type="button" data-color="purple" aria-label="بنفسجي"></button>
+      <button class="hl-dot" type="button" data-color="yellow" aria-label="أصفر" aria-pressed="false" aria-keyshortcuts="1" title="أصفر (1)"></button>
+      <button class="hl-dot" type="button" data-color="green" aria-label="أخضر" aria-pressed="false" aria-keyshortcuts="2" title="أخضر (2)"></button>
+      <button class="hl-dot" type="button" data-color="pink" aria-label="وردي" aria-pressed="false" aria-keyshortcuts="3" title="وردي (3)"></button>
+      <button class="hl-dot" type="button" data-color="blue" aria-label="أزرق" aria-pressed="false" aria-keyshortcuts="4" title="أزرق (4)"></button>
+      <button class="hl-dot" type="button" data-color="orange" aria-label="برتقالي" aria-pressed="false" aria-keyshortcuts="5" title="برتقالي (5)"></button>
+      <button class="hl-dot" type="button" data-color="purple" aria-label="بنفسجي" aria-pressed="false" aria-keyshortcuts="6" title="بنفسجي (6)"></button>
     </div>
-    <span class="hl-sep" aria-hidden="true"></span>
-    <button id="hlErase" class="hl-tool" type="button" aria-label="ممحاة" aria-pressed="false" title="ممحاة">
-      <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m8 18 9.5-9.5a2 2 0 0 0 0-2.8l-1.2-1.2a2 2 0 0 0-2.8 0L4 14l4 4Z"/><path d="M9.5 8.5 15.5 14.5"/><path d="M8 18h11"/></svg>
-    </button>
-    <button id="hlUndo" class="hl-tool" type="button" aria-label="تراجع" disabled title="تراجع">
-      <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 14.5 4.5 9.5l5-5"/><path d="M4.5 9.5h8.7a6.3 6.3 0 0 1 0 12.6H8"/></svg>
-    </button>
-    <button id="hlRedo" class="hl-tool" type="button" aria-label="إعادة" disabled title="إعادة">
-      <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m14.5 14.5 5-5-5-5"/><path d="M19.5 9.5h-8.7a6.3 6.3 0 0 0 0 12.6H16"/></svg>
-    </button>
-    <button id="hlDone" class="hl-done" type="button">تم</button>
+    <div class="hl-actions" role="group" aria-label="تحرير التظليل">
+      <button id="hlErase" class="hl-tool" type="button" aria-label="ممحاة" aria-pressed="false" aria-keyshortcuts="E" title="ممحاة (E)">
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m8 18 9.5-9.5a2 2 0 0 0 0-2.8l-1.2-1.2a2 2 0 0 0-2.8 0L4 14l4 4Z"/><path d="M9.5 8.5 15.5 14.5"/><path d="M8 18h11"/></svg>
+      </button>
+      <button id="hlUndo" class="hl-tool" type="button" aria-label="تراجع" aria-keyshortcuts="Control+Z" disabled title="تراجع (Ctrl+Z)">
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M9.5 14.5 4.5 9.5l5-5"/><path d="M4.5 9.5h8.7a6.3 6.3 0 0 1 0 12.6H8"/></svg>
+      </button>
+      <button id="hlRedo" class="hl-tool" type="button" aria-label="إعادة" aria-keyshortcuts="Control+Shift+Z" disabled title="إعادة (Ctrl+Shift+Z)">
+        <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="m14.5 14.5 5-5-5-5"/><path d="M19.5 9.5h-8.7a6.3 6.3 0 0 0 0 12.6H16"/></svg>
+      </button>
+      <span class="hl-sep" aria-hidden="true"></span>
+      <button id="hlDone" class="hl-done" type="button" aria-keyshortcuts="Escape" title="إنهاء التظليل (Esc)">تم</button>
+    </div>
   </div>
 
   <div id="settingsSheet" class="sheet" hidden>
@@ -261,7 +263,7 @@
 </div>
 
 <!-- Keep ?v in sync with window.__READER_V__ above: app.js is cached ~4h by the CDN -->
-<script src="app.js?v=40"></script>
+<script src="app.js?v=42"></script>
 <script>
   if ("serviceWorker" in navigator) {
     var hadController = !!navigator.serviceWorker.controller;
@@ -271,7 +273,7 @@
         location.reload();
       }
     });
-    navigator.serviceWorker.register("sw.js?v=" + (window.__READER_V__ || "40")).then(function (reg) {
+    navigator.serviceWorker.register("sw.js?v=" + (window.__READER_V__ || "42")).then(function (reg) {
       reg.addEventListener("updatefound", function () { console.log("[sw] update found"); });
     }).catch(function (err) {
       console.error("[sw] registration failed", err);

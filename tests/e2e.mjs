@@ -195,6 +195,113 @@ try {
   });
   check("pdf page actually paints content (not blank)", ink > 200, `ink=${ink}`);
 
+  console.log("pdf themes");
+  const pdfLum = (n = 1) => page.evaluate((pageNo) => {
+    const c = document.querySelector(`.pdf-page[data-page="${pageNo}"] canvas`);
+    if (!c || !c.width || !c.height) return null;
+    const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+    let total = 0, count = 0;
+    for (let i = 0; i < d.length; i += 400) {
+      total += (d[i] + d[i + 1] + d[i + 2]) / 3; count++;
+    }
+    return count ? total / count : null;
+  }, n);
+  const settlePdf = (n = 1) => page.waitForFunction((pageNo) => {
+    const st = pdfState;
+    return st && document.querySelector(`.pdf-page[data-page="${pageNo}"] canvas`)
+      && !st.rendering.has(pageNo) && !st.dirty.has(pageNo);
+  }, { timeout: 20000 }, n);
+  const chooseTheme = async (theme) => {
+    await page.evaluate((t) => document.querySelector(`[data-theme="${t}"]`).click(), theme);
+    await settlePdf(1);
+  };
+
+  await chooseTheme("light");
+  const lightLum = await pdfLum();
+  await chooseTheme("dark");
+  const darkLum = await pdfLum();
+  await chooseTheme("sepia");
+  const sepiaLum = await pdfLum();
+  check("pdf settings chips retint existing pages",
+    lightLum > 200 && darkLum < 100 && sepiaLum > 200 && sepiaLum < lightLum,
+    `light=${lightLum} sepia=${sepiaLum} dark=${darkLum}`);
+
+  // Safari can expose ctx.filter while ignoring it. Simulate that exact
+  // failure rather than merely deleting the property, then verify real pixels.
+  await page.evaluate(() => {
+    const proto = CanvasRenderingContext2D.prototype;
+    const descriptor = Object.getOwnPropertyDescriptor(proto, "filter");
+    window.__restorePdfFilter = () => {
+      if (descriptor) Object.defineProperty(proto, "filter", descriptor);
+      else delete proto.filter;
+      canvasFilterSupport = null;
+    };
+    Object.defineProperty(proto, "filter", {
+      configurable: true, get() { return "none"; }, set(_value) {},
+    });
+    canvasFilterSupport = null;
+  });
+  await chooseTheme("dark");
+  const fallbackSupport = await page.evaluate(() => supportsCanvasFilter());
+  const fallbackDarkLum = await pdfLum();
+  check("pdf dark mode works when canvas filters are ignored",
+    fallbackSupport === false && fallbackDarkLum < 100,
+    `supported=${fallbackSupport} lum=${fallbackDarkLum}`);
+  await chooseTheme("sepia");
+  const fallbackSepiaLum = await pdfLum();
+  check("pdf sepia mode works when canvas filters are ignored",
+    fallbackSepiaLum > 200 && fallbackSepiaLum < lightLum,
+    `lum=${fallbackSepiaLum}`);
+  await page.evaluate(() => window.__restorePdfFilter());
+  await chooseTheme("light");
+
+  // An offscreen page keeps its old raster until it is approached again;
+  // the dirty flag must make that revisit render instead of returning early.
+  await page.evaluate(() => renderPdfPage(8, true));
+  await settlePdf(8);
+  await chooseTheme("dark");
+  const offscreenDirty = await page.evaluate(() => pdfState.dirty.has(8));
+  await page.evaluate(() => { const st = pdfState; st.viewer.scrollTop = st.wraps[7].offsetTop - 4; });
+  await settlePdf(8);
+  const revisitedLum = await pdfLum(8);
+  check("pdf retints dirty pages when they are revisited",
+    offscreenDirty && revisitedLum < 100, `dirty=${offscreenDirty} lum=${revisitedLum}`);
+  await page.evaluate(() => { pdfState.viewer.scrollTop = 0; });
+  await sleep(500);
+  await chooseTheme("light");
+
+  // Hold one render's promise after pdf.js has painted it, change the theme,
+  // and make sure the old promise cannot overwrite the newer theme raster.
+  await page.evaluate(async () => {
+    const st = pdfState;
+    const getPage = st.doc.getPage.bind(st.doc);
+    const pdfPage = await getPage(1);
+    const render = pdfPage.render.bind(pdfPage);
+    let delay = true;
+    pdfPage.render = (params) => {
+      const task = render(params);
+      if (!delay) return task;
+      delay = false;
+      window.__pdfRaceStarted = true;
+      return { promise: new Promise((resolve, reject) => {
+        setTimeout(() => task.promise.then(resolve, reject), 1000);
+      }) };
+    };
+    st.doc.getPage = (n) => n === 1 ? Promise.resolve(pdfPage) : getPage(n);
+    window.__restorePdfRace = () => { st.doc.getPage = getPage; pdfPage.render = render; };
+    st.renderedScale.delete(1);
+    window.__pdfRace = renderPdfPage(1, true);
+  });
+  await page.waitForFunction(() => window.__pdfRaceStarted === true, { timeout: 5000 });
+  await page.evaluate(() => document.querySelector('[data-theme="dark"]').click());
+  await settlePdf(1);
+  const raceLum = await pdfLum();
+  const raceClean = await page.evaluate(() => !pdfState.rendering.has(1) && !pdfState.dirty.has(1));
+  check("pdf theme changes during render cannot install a stale raster",
+    raceLum < 100 && raceClean, `lum=${raceLum} clean=${raceClean}`);
+  await page.evaluate(() => window.__restorePdfRace());
+  await chooseTheme("light");
+
   console.log("gestures");
   const top0 = await page.evaluate(() => document.querySelector("#viewer").scrollTop);
   await page.touchscreen.touchStart(80, 400);
@@ -245,9 +352,21 @@ try {
   await sleep(300);
   await drag(80, 300, 320, 330);
   check("drawing creates a highlight", (await page.$$eval(".hl-rect", (e) => e.length)) === 1);
+  const hlCenter = await page.$eval(".hl-rect", (el) => {
+    const r = el.getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  });
+  await page.touchscreen.tap(hlCenter.x, hlCenter.y);
+  await sleep(300);
+  check("plain tap never deletes a highlight", (await page.$$eval(".hl-rect", (e) => e.length)) === 1);
   await page.click("#hlUndo");
   await sleep(400);
   check("undo removes the last highlight", (await page.$$eval(".hl-rect", (e) => e.length)) === 0);
+  await page.click("#hlRedo");
+  await sleep(400);
+  check("redo restores the highlight", (await page.$$eval(".hl-rect", (e) => e.length)) === 1);
+  await page.click("#hlUndo");
+  await sleep(300);
 
   console.log("persistence");
   await page.reload({ waitUntil: "networkidle2" });
