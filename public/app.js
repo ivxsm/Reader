@@ -3,7 +3,7 @@
 const $ = (s) => document.querySelector(s);
 /* Single asset version: index.html sets window.__READER_V__ before app.js
    runs; sw.js derives its cache name from the ?v= on its own script URL. */
-const APP_VERSION = "v" + (window.__READER_V__ || "39");
+const APP_VERSION = "v" + (window.__READER_V__ || "40");
 
 const FONTS = {
   amiri: "'Amiri', serif",
@@ -13,9 +13,9 @@ const FONTS = {
   system: "-apple-system, 'SF Arabic', sans-serif",
 };
 const THEMES = {
-  light: { body: { background: "#f7f3ec", color: "#1f1b16" } },
+  light: { body: { background: "#f4f2ec", color: "#20231f" } },
   sepia: { body: { background: "#f4ecd8", color: "#3b2f22" } },
-  dark: { body: { background: "#121212", color: "#ddd5c7" } },
+  dark: { body: { background: "#121513", color: "#e8e6de" } },
 };
 
 /* Vendor libraries load lazily, only when a book of that format opens, so
@@ -661,7 +661,7 @@ async function loadSettings() {
   renderSettings();
 }
 
-const THEME_COLORS = { light: "#f6f1e8", sepia: "#f4ecd8", dark: "#14120f" };
+const THEME_COLORS = { light: "#f4f2ec", sepia: "#f4f2ec", dark: "#121513" };
 const SUN_SVG = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="4.2"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5.2 5.2l1.4 1.4M17.4 17.4l1.4 1.4M18.8 5.2l-1.4 1.4M6.6 17.4l-1.4 1.4"/></svg>';
 const MOON_SVG = '<svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M20 14.5A8.5 8.5 0 0 1 9.5 4a8.5 8.5 0 1 0 10.5 10.5Z"/></svg>';
 
@@ -918,7 +918,6 @@ function refreshInstallUI() {
   const standalone = isStandalone();
   const btn = $("#installBtn"); if (btn) btn.hidden = standalone;
   const row = $("#rowInstall"); if (row) row.hidden = standalone;
-  const card = $("#landingInstall"); if (card) card.hidden = standalone;
 }
 
 function installBodyHTML() {
@@ -966,16 +965,9 @@ window.addEventListener("appinstalled", () => {
 
 const PALETTE_COUNT = 6;
 
-function initials(title) {
-  const t = String(title || "").trim();
-  if (!t) return "؟";
-  const w = t.split(/\s+/)[0];
-  return [...w].slice(0, 2).join("");
-}
-
 function coverInner(b, i) {
   if (b.cover) return `<img class="cover-img" src="${b.cover}" alt="" loading="lazy" decoding="async">`;
-  return `<div class="cover-art" data-p="${i % PALETTE_COUNT}"><span>${esc(initials(b.title))}</span></div>`;
+  return `<div class="cover-art" data-p="${i % PALETTE_COUNT}"><span>${esc(b.title || "؟")}</span></div>`;
 }
 
 function bookCardHTML(b, i) {
@@ -1000,64 +992,26 @@ function bookCardHTML(b, i) {
   </article>`;
 }
 
-const CHECK_ICO = '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5 12.5 4.5 4.5L19 7"/></svg>';
-const BOOK_ICO_LG = '<svg viewBox="0 0 24 24" width="36" height="36" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 7.5c-1.7-1.3-4-1.8-6.2-1.7-.6 0-1 .5-1 1.1v9.4c0 .7.6 1.2 1.3 1.1 1.9-.2 3.9.2 5.4 1.2.3.2.7.2 1 0 1.5-1 3.5-1.4 5.4-1.2.7.1 1.3-.4 1.3-1.1V6.9c0-.6-.4-1.1-1-1.1-2.2-.1-4.5.4-6.2 1.7Z"/><path d="M12 7.5v11"/></svg>';
-
-function installCardHTML() {
-  if (isStandalone()) return "";
-  const g = installGuide();
-  return `
-  <section class="install-card" id="landingInstall" aria-labelledby="landingInstallTitle">
-    <div class="install-head">
-      <span class="install-ico">${INSTALL_ICO}</span>
-      <div>
-        <h3 id="landingInstallTitle">أضف Reader إلى الشاشة الرئيسية</h3>
-        <p>يفتح كتطبيق مستقل بشاشة كاملة، ويعمل دون إنترنت بعد أول فتح.</p>
-      </div>
-    </div>
-    <ol class="steps">${g.steps.map((s) => `<li>${s}</li>`).join("")}</ol>
-    <button class="ghost-btn" type="button" data-install>${g.canPrompt ? "تثبيت التطبيق الآن" : "طريقة التثبيت على جهازي"}</button>
-  </section>`;
-}
-
 function landingHTML() {
   return `
   <div class="empty landing">
     <section class="hero">
-      <div class="hero-mark" aria-hidden="true">${BOOK_ICO_LG}</div>
-      <h2>مكتبتك العربية،<br/>بين يديك</h2>
-      <p>اقرأ كتب EPUB و PDF على جهازك — بلا حساب، بلا رفع، وبلا حاجة للاتصال. مكتبتك وتظليلاتك وتقدّم قراءتك تبقى معك.</p>
+      <h2>مكتبتك، على جهازك</h2>
+      <p>اقرأ EPUB و PDF دون حساب أو رفع. كتبك وتظليلاتك وتقدّم قراءتك تبقى على جهازك.</p>
       <div class="hero-actions">
         <button class="primary-btn lg" type="button" data-add>
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
           أضف أول كتاب
         </button>
-        ${isStandalone() ? "" : `<button class="ghost-btn lg" type="button" data-install>${INSTALL_ICO} تثبيت كتطبيق</button>`}
+        ${isStandalone() ? "" : `<button class="text-btn" type="button" data-install>${INSTALL_ICO} تثبيت كتطبيق</button>`}
       </div>
       <div class="hero-trust">
-        <span>${CHECK_ICO} يعمل دون إنترنت</span>
-        <span>${CHECK_ICO} ملفاتك لا تُرفع</span>
-        <span>${CHECK_ICO} EPUB و PDF</span>
+        <span>يعمل دون إنترنت</span>
+        <span>ملفاتك لا تُرفع</span>
+        <span>EPUB و PDF</span>
       </div>
     </section>
-
-    <section class="features" aria-label="المزايا">
-      <div class="feature">
-        <span class="feature-ico"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3 5 6v5.5c0 4.2 2.9 7.6 7 9.5 4.1-1.9 7-5.3 7-9.5V6z"/><path d="m9 12 2.2 2.2L15.2 10"/></svg></span>
-        <div><h3>مكتبتك على جهازك</h3><p>الكتب والتظليلات وتقدّم القراءة تبقى في متصفحك ولا تُرفع إلى أي خادم.</p></div>
-      </div>
-      <div class="feature">
-        <span class="feature-ico"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="m8.6 13.4 6.9-6.9 3.4 3.4-6.9 6.9H8.6z"/><path d="M15.5 6.5 18 4l2 2-2.5 2.5"/><path d="M5 20h14"/></svg></span>
-        <div><h3>تظليل وتمييز</h3><p>ظلّل نص EPUB بستة ألوان، أو ارسم فوق صفحات PDF الممسوحة كما تفعل بالقلم.</p></div>
-      </div>
-      <div class="feature">
-        <span class="feature-ico"><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3l18 18"/><path d="M8.5 16.5a5 5 0 0 1 7 0"/><path d="M5 13a10 10 0 0 1 4.2-2.4"/><path d="M19 13a10 10 0 0 0-5.4-2.8"/><circle cx="12" cy="19" r="1" fill="currentColor" stroke="none"/></svg></span>
-        <div><h3>يعمل دون إنترنت</h3><p>بعد أول فتح وتثبيت اقرأ في أي مكان بلا شبكة — في الطائرة أو القطار أو السرير.</p></div>
-      </div>
-    </section>
-
-    ${installCardHTML()}
-    <p class="landing-foot">Reader · قارئ عربي حر ومفتوح المصدر</p>
+    <p class="landing-foot">Reader · تطبيق للقراءة, مفتوح المصدر.</p>
   </div>`;
 }
 
@@ -1079,6 +1033,7 @@ async function renderLibrary() {
     return;
   }
   updateLibCount(books.length);
+  $("#library").classList.toggle("is-empty", books.length === 0);
   if (!books.length) {
     list.classList.add("is-empty");
     list.innerHTML = landingHTML();
@@ -1114,7 +1069,7 @@ function paintEditCover(cover, title) {
   const prev = $("#coverPreview"); if (!prev) return;
   prev.innerHTML = cover
     ? `<img class="cover-img" src="${cover}" alt="">`
-    : `<div class="cover-art" data-p="${editIndex % PALETTE_COUNT}"><span>${esc(initials(title || "؟"))}</span></div>`;
+    : `<div class="cover-art" data-p="${editIndex % PALETTE_COUNT}"><span>${esc(title || "؟")}</span></div>`;
 }
 
 async function saveEdit() {

@@ -166,10 +166,14 @@ try {
   await sleep(600);
 
   console.log("pdf");
+  const priorBookIds = await page.$$eval(".book", (els) => els.map((el) => el.dataset.id));
   await (await page.$("#fileInput")).uploadFile(PDF_PATH);
-  await page.waitForSelector(".book", { timeout: 20000 });
-  const titles = await page.$$eval(".book .title", (e) => e.map((x) => x.textContent));
-  await page.$$eval(".book .meta", (els, i) => els[i].click(), titles.findIndex((t) => t.includes("sample")));
+  await page.waitForFunction((ids) => [...document.querySelectorAll(".book")]
+    .some((el) => !ids.includes(el.dataset.id)), { timeout: 20000 }, priorBookIds);
+  await page.evaluate((ids) => {
+    const card = [...document.querySelectorAll(".book")].find((el) => !ids.includes(el.dataset.id));
+    card.querySelector(".meta").click();
+  }, priorBookIds);
   await page.waitForSelector(".pdf-page canvas", { timeout: 30000 });
   await sleep(1200);
   check("pdf pages are laid out", (await page.$$eval(".pdf-page", (e) => e.length)) === 20);

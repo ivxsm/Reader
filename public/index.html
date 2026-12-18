@@ -5,26 +5,26 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no"/>
 <title>Reader — قارئ الكتب العربية دون اتصال</title>
 <meta name="description" content="قارئ EPUB و PDF عربي يعمل دون إنترنت. مكتبتك وتظليلاتك تبقى على جهازك — بلا حساب ولا رفع."/>
-<meta name="theme-color" content="#f6f1e8"/>
+<meta name="theme-color" content="#f4f2ec"/>
 <meta name="apple-mobile-web-app-capable" content="yes"/>
 <meta name="mobile-web-app-capable" content="yes"/>
 <meta name="apple-mobile-web-app-status-bar-style" content="default"/>
 <meta name="apple-mobile-web-app-title" content="Reader"/>
-<link rel="manifest" href="manifest.json?v=39"/>
-<link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png?v=39"/>
-<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png?v=39"/>
+<link rel="manifest" href="manifest.json?v=40"/>
+<link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png?v=40"/>
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png?v=40"/>
 <!-- Single asset version source: app.js, lazy vendor scripts, and the
      service worker registration all derive their ?v= from this value.
      The stylesheet/script tags below repeat it as a literal; keep them in sync when bumping. -->
 <script>
-  window.__READER_V__ = "39";
+  window.__READER_V__ = "40";
   /* Paint the saved theme before the first frame (no light flash). */
   try {
     var s = JSON.parse(localStorage.getItem("readerSettings") || "null");
     document.documentElement.dataset.theme = (s && s.theme) || "sepia";
   } catch (e) { document.documentElement.dataset.theme = "sepia"; }
 </script>
-<link rel="stylesheet" href="style.css?v=39"/>
+<link rel="stylesheet" href="style.css?v=40"/>
 <link rel="preconnect" href="https://fonts.googleapis.com"/>
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin/>
 <link href="https://fonts.googleapis.com/css2?family=Amiri:ital,wght@0,400;0,700;1,400&family=Noto+Naskh+Arabic:wght@400;500;700&family=Tajawal:wght@400;500;700&family=Reem+Kufi:wght@400;700&display=swap" rel="stylesheet"/>
@@ -248,7 +248,7 @@
     <p id="confirmBody" class="confirm-body"></p>
     <div class="sheet-actions">
       <button id="confirmCancel" class="ghost-btn" type="button">إلغاء</button>
-      <button id="confirmOk" class="danger-btn" type="button">حذف</button>
+      <button id="confirmOk" class="danger-btn solid" type="button">حذف</button>
     </div>
   </div>
 </div>
@@ -261,7 +261,7 @@
 </div>
 
 <!-- Keep ?v in sync with window.__READER_V__ above: app.js is cached ~4h by the CDN -->
-<script src="app.js?v=39"></script>
+<script src="app.js?v=40"></script>
 <script>
   if ("serviceWorker" in navigator) {
     var hadController = !!navigator.serviceWorker.controller;
@@ -271,7 +271,7 @@
         location.reload();
       }
     });
-    navigator.serviceWorker.register("sw.js?v=" + (window.__READER_V__ || "39")).then(function (reg) {
+    navigator.serviceWorker.register("sw.js?v=" + (window.__READER_V__ || "40")).then(function (reg) {
       reg.addEventListener("updatefound", function () { console.log("[sw] update found"); });
     }).catch(function (err) {
       console.error("[sw] registration failed", err);

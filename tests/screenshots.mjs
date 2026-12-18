@@ -32,6 +32,7 @@ await sleep(1000);
 await (await page.$("#fileInput")).uploadFile(EPUB_PATH);
 // let the PDF page-1 cover extraction land before shooting the shelf
 await page.waitForSelector(".book .cover-img", { timeout: 20000 }).catch(() => {});
+await page.waitForFunction(() => !document.querySelector("#toasts .toast"), { timeout: 6000 }).catch(() => {});
 await sleep(700);
 await page.screenshot({ path: OUT + "library.png" });
 
